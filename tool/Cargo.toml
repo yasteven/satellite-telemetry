@@ -1,0 +1,10 @@
+[package]
+name = "satellite-tool"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+# Keep the developer tool fast to build and independent of backend dependencies.
+[workspace]
+

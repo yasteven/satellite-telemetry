@@ -1,0 +1,10 @@
+services:
+  telemetry:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      SATELLITE_FEED: ${SATELLITE_FEED:-demo}
+    stop_grace_period: 10s
+

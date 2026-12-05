@@ -1,0 +1,11 @@
+target
+tool/target
+.git
+.env*
+info
+*.zip
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+
