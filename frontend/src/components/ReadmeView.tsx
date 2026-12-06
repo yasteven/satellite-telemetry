@@ -7,12 +7,16 @@ import apiGuide from '../../../docs/api.md?raw';
 import architecture from '../../../docs/architecture.md?raw';
 import validation from '../../../VALIDATION.md?raw';
 import sources from '../../../docs/data-sources.md?raw';
+import bonus from '../../../docs/bonus.md?raw';
+import lanBenchmark from '../../../docs/lan-benchmark.md?raw';
 import { Icon } from './Icon';
 
 const documents: Record<string, { title: string; markdown: string }> = {
   'README.md': { title: 'README', markdown: readme },
   'docs/requirements.md': { title: 'Requirements & next steps', markdown: requirements },
   'docs/api.md': { title: 'API guide', markdown: apiGuide },
+  'docs/bonus.md': { title: 'Python, Minikube & recording', markdown: bonus },
+  'docs/lan-benchmark.md': { title: 'LAN throughput testing', markdown: lanBenchmark },
   'docs/architecture.md': { title: 'Architecture', markdown: architecture },
   'VALIDATION.md': { title: 'Validation', markdown: validation },
   'docs/data-sources.md': { title: 'Data sources', markdown: sources },

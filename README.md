@@ -2,8 +2,9 @@
 
 **Repository:** [yasteven/satellite-telemetry](https://github.com/yasteven/satellite-telemetry)
 
-Satellite telemetry dashboard: a **React / TypeScript** cockpit and a **Rust / Axum**
-REST API. The table supports filtering, adding, deleting, sorting and pagination.
+
+Satellite telemetry dashboard: a **React / TypeScript** cockpit with independent **Rust / Axum**
+and **Python / FastAPI** REST APIs. The table supports filtering, adding, deleting, sorting and pagination.
 A browser-rendered WebGPU globe and 2D ground-track map share satellite selection,
 with WebGL2 fallback. Click the **Sat-Tel** title to switch between the cockpit and
 this README; selections, camera position, display options and filters are retained.
@@ -69,10 +70,55 @@ docker compose up --build
 ./run.sh docker-run
 ```
 
-Open [localhost:8080](http://localhost:8080). The multistage build tests and compiles
-the frontend and backend. The final Alpine container runs as a non-root user and
-serves both from Axum. For live data: `SATELLITE_FEED=stations docker compose up`.
-The developer tool also accepts `CONTAINER_ENGINE=podman`.
+Open [localhost:8080](http://localhost:8080). Compose runs the Rust API, Python API,
+Rust recording service and a gateway. Use **Rust / Python** in the header to select
+the telemetry store; recordings are shared. The Dockerfiles use Alpine runtime
+images and non-root users. `docker-build` / `docker-run` retain the standalone
+Rust cockpit workflow. The developer tool also accepts `CONTAINER_ENGINE=podman`.
+For live data: `SATELLITE_FEED=stations docker compose up`.
+
+## Native LAN throughput test
+
+The preferred throughput tester runs as a **native Rust release binary on a
+separate LAN machine**, with persistent HTTP connections and multiple CPU
+threads. It prints a comparison table and saves an HTML report; JSON is optional.
+
+```sh
+# Jetson: existing backend images, direct LAN listeners, four-CPU allowance each
+./run.sh bench-host up --bind 192.168.1.50
+# Separate LAN computer after cloning this repository
+./run.sh bench-lan --host 192.168.1.50 --threads 12
+```
+
+Replace the example IP with the Jetson's LAN address. The [LAN benchmark guide](docs/lan-benchmark.md)
+covers setup, host CPU/throttling monitoring, methodology, limitations and tests.
+The existing in-cluster Python rig remains available for contract checks and
+historical comparison; its single-process load loop can limit throughput.
+
+## Python, Minikube and recording
+
+The Python service implements the same telemetry API and satellite scene/track
+extensions. The cockpit includes **screen + microphone recording**, continuous
+upload to a separate Rust container, and saved-session selection/playback. Both
+backends share one contract suite and a containerized throughput rig.
+
+```sh
+./run.sh minikube-up          # start profile, build images, deploy
+./run.sh minikube-open        # keep localhost:8080 port-forward running
+# Another terminal:
+./run.sh minikube-bench       # contract checks, then throughput Job
+./run.sh minikube-bench-logs
+```
+
+The [bonus guide](docs/bonus.md) covers setup, backend parity, benchmark settings,
+recording storage/protocol, local development and all new commands. It is also a
+page in the cockpit README view. Stop a recording before switching backend.
+
+```sh
+./run.sh python-setup         # Python 3.12+ virtual environment
+./run.sh bonus-check          # Python tests + shared API/recording contract
+./run.sh bonus-e2e            # browser recording/playback and Python cockpit
+```
 
 ## Testing and developer tools
 

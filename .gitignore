@@ -7,3 +7,11 @@
 /frontend/test-results/
 /frontend/playwright-report/
 
+/.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+/recordings/
+/results/
+
+/bench/target/

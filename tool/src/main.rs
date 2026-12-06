@@ -22,6 +22,112 @@ fn cargo(root: &Path, args: &[&str]) -> Result<()> {
     run(Command::new("cargo").current_dir(root).args(args))
 }
 
+fn python(root: &Path, args: &[&str]) -> Result<()> {
+    let executable = root.join(".venv/bin/python");
+    if !executable.exists() {
+        return Err("Run ./run.sh python-setup first".into());
+    }
+    run(Command::new(executable)
+        .current_dir(root)
+        .env("PYTHONPATH", root.join("python_backend"))
+        .args(args))
+}
+fn mk_command(root: &Path) -> Command {
+    let mut command = Command::new("minikube");
+    command.current_dir(root).args([
+        "-p",
+        &std::env::var("MINIKUBE_PROFILE").unwrap_or_else(|_| "sat-tel".into()),
+    ]);
+    command
+}
+fn mk(root: &Path, args: &[&str]) -> Result<()> {
+    run(mk_command(root).args(args))
+}
+
+const MINIKUBE_IMAGES: [(&str, &str, Option<&str>); 5] = [
+    ("rust", "Dockerfile", Some("telemetry")),
+    ("recorder", "Dockerfile", Some("recorder")),
+    ("python", "python_backend/Dockerfile", None),
+    ("gateway", "deploy/gateway.Dockerfile", None),
+    ("rig", "test_rig/Dockerfile", None),
+];
+
+fn require_minikube_images(root: &Path, images: &[&str]) -> Result<()> {
+    let mut command = mk_command(root);
+    command.args(["image", "ls", "--format=short"]);
+    println!("$ {command:?}");
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "Cannot check Minikube images: {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    let listing = String::from_utf8(output.stdout)?;
+    let missing: Vec<_> = images
+        .iter()
+        .filter(|image| {
+            !listing.lines().any(|line| {
+                let name = line.trim();
+                name == **image || name == format!("docker.io/library/{image}")
+            })
+        })
+        .copied()
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "Missing Minikube images: {}. Run ./run.sh minikube-build before deploying.",
+            missing.join(", ")
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn minikube_build(root: &Path, selected: &[String]) -> Result<()> {
+    // Validate the whole selection before building anything.
+    for name in selected {
+        if !MINIKUBE_IMAGES.iter().any(|(app, _, _)| app == name) {
+            return Err(format!(
+                "Unknown image {name}; choose rust, recorder, python, gateway or rig"
+            )
+            .into());
+        }
+    }
+    for (app, file, target) in MINIKUBE_IMAGES {
+        if !selected.is_empty() && !selected.iter().any(|name| name == app) {
+            continue;
+        }
+        let image = format!("sat-tel-{app}:demo");
+        // Minikube forwards build options to its runtime's builder. In v1.39,
+        // containerd/buildctl rejects Docker's --target and --build-arg flags.
+        // Build with the host Docker CLI, then import into the selected profile;
+        // --load ensures buildx also exports the result to the Docker daemon.
+        let mut command = Command::new("docker");
+        command.current_dir(root).args([
+            "build",
+            "--load",
+            "--progress=plain",
+            "--tag",
+            &image,
+            "--file",
+            file,
+        ]);
+        if let Some(target) = target {
+            command.args(["--target", target, "--build-arg", "VITE_FULL_STACK=1"]);
+        }
+        run(command.arg("."))?;
+        mk(
+            root,
+            &["image", "load", "--daemon", "--overwrite=true", &image],
+        )?;
+        require_minikube_images(root, &[&image])?;
+    }
+    Ok(())
+}
+
 fn npm(root: &Path, args: &[&str]) -> Result<()> {
     run(Command::new("npm")
         .current_dir(root.join("frontend"))
@@ -67,6 +173,9 @@ fn export_source(root: &Path) -> Result<()> {
                     "dist",
                     "test-results",
                     "playwright-report",
+                    "__pycache__",
+                    "recordings",
+                    "results",
                 ]
                 .contains(&name.as_str())
             {
@@ -83,7 +192,11 @@ fn export_source(root: &Path) -> Result<()> {
             } else if matches!(
                 path.extension().and_then(|x| x.to_str()),
                 Some(
-                    "rs" | "toml"
+                    "rs" | "py"
+                        | "conf"
+                        | "in"
+                        | "txt"
+                        | "toml"
                         | "md"
                         | "sh"
                         | "yaml"
@@ -95,6 +208,7 @@ fn export_source(root: &Path) -> Result<()> {
                         | "html"
                 )
             ) || ["Cargo.lock", "Dockerfile"].contains(&name.as_str())
+                || name.ends_with(".Dockerfile")
                 || (name.ends_with(".json") && name != "land.json" && name != "package-lock.json")
             {
                 paths.push(path.strip_prefix(root)?.to_path_buf());
@@ -135,6 +249,32 @@ fn export_source(root: &Path) -> Result<()> {
 }
 
 fn help() {
+    println!(
+        "Bonus services and comparison:\n\
+        ./run.sh python-setup             create venv + install locked Python dependencies\n\
+        ./run.sh python-run               FastAPI on :8081 (SATELLITE_FEED=demo for cockpit)\n\
+        ./run.sh python-test              Python unit tests\n\
+        ./run.sh bonus-check              Python lint + unit + shared contract checks\n\
+        ./run.sh bonus-e2e                full-stack browser tests\n\
+        ./run.sh record                   separate Rust recorder on :8090 (needs ffmpeg)\n\
+        ./run.sh contract                 start isolated services, shared API + recording tests\n\
+        ./run.sh bench [options]          legacy Python local comparison\n\
+        ./run.sh bench-lan [options]      native Rust LAN tester (--help for targets/options)\n\
+        ./run.sh bench-host up --bind IP  direct LAN backends, 4 CPU each (Linux Docker)\n\
+        ./run.sh bench-host stats         server CPU/throttling table + CSV\n\
+        ./run.sh bench-host down          remove dedicated LAN benchmark containers\n\
+        ./run.sh bench-check              native tester unit/integration checks\n\
+        ./run.sh stack                    full Compose cockpit and recording services\n\
+        ./run.sh minikube-up              start cluster, build images, deploy services\n\
+        ./run.sh minikube-build [names]   Docker build + load (default all; e.g. rust recorder)\n\
+        ./run.sh minikube-deploy          apply/restart services (clears runtime telemetry)\n\
+        ./run.sh minikube-open            forward cockpit to localhost:8080\n\
+        ./run.sh minikube-bench [1|4]     set optional API CPU budget, then benchmark\n\
+        ./run.sh minikube-bench-logs       follow readable throughput results\n\
+        ./run.sh minikube-bench-report     print comparison table and save HTML locally\n\
+        ./run.sh minikube-status          show workloads and volumes\n\
+        ./run.sh minikube-stop            stop cluster while retaining data\n"
+    );
     println!(
         "Satellite telemetry developer tool\n\
         ./run.sh                         interactive menu\n\
@@ -197,7 +337,17 @@ fn menu(root: &Path) -> Result<()> {
 
 fn dispatch(root: &Path, args: &[String]) -> Result<()> {
     let command = args.first().map(String::as_str).unwrap_or("menu");
-    if command != "sample" && args.len() > 1 {
+    if ![
+        "sample",
+        "bench",
+        "minikube-build",
+        "minikube-bench",
+        "bench-lan",
+        "bench-host",
+    ]
+    .contains(&command)
+        && args.len() > 1
+    {
         return Err("Unexpected arguments; use ./run.sh help".into());
     }
     match command {
@@ -207,6 +357,241 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             Ok(())
         }
         "setup" => npm(root, &["ci"]),
+        "python-setup" => {
+            let executable =
+                std::env::var("PYTHON_EXECUTABLE").unwrap_or_else(|_| "python3".into());
+            run(Command::new(&executable).current_dir(root).args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3,12) else 'Python 3.12+ required; set PYTHON_EXECUTABLE=python3.12')"]))?;
+            run(Command::new(executable)
+                .current_dir(root)
+                .args(["-m", "venv", ".venv"]))?;
+            python(
+                root,
+                &[
+                    "-m",
+                    "pip",
+                    "install",
+                    "-r",
+                    "python_backend/requirements-dev.txt",
+                ],
+            )
+        }
+        "python-run" => python(root, &["-m", "sattel"]),
+        "bonus-check" => {
+            python(root, &["-m", "ruff", "check", "python_backend", "test_rig"])?;
+            dispatch(root, &["python-test".into()])?;
+            dispatch(root, &["contract".into()])
+        }
+        "bonus-e2e" => {
+            dispatch(root, &["build".into()])?;
+            npm(
+                root,
+                &[
+                    "run",
+                    "test:e2e",
+                    "--",
+                    "--config=playwright.bonus.config.ts",
+                ],
+            )
+        }
+        "python-test" => python(root, &["-m", "pytest", "python_backend/tests", "-q"]),
+        "record" => cargo(root, &["run", "--locked", "--bin", "sat-tel-recorder"]),
+        "contract" => {
+            cargo(root, &["build", "--locked", "--bins"])?;
+            python(root, &["test_rig/local.py"])
+        }
+        "bench-lan" => {
+            let mut command = Command::new("cargo");
+            command
+                .current_dir(root)
+                .args([
+                    "run",
+                    "--locked",
+                    "--release",
+                    "--manifest-path",
+                    "bench/Cargo.toml",
+                    "--",
+                ])
+                .args(&args[1..]);
+            run(&mut command)
+        }
+        "bench-host" => run(Command::new("python3")
+            .current_dir(root)
+            .arg("bench/host.py")
+            .args(&args[1..])),
+        "bench-check" => {
+            cargo(
+                root,
+                &[
+                    "fmt",
+                    "--manifest-path",
+                    "bench/Cargo.toml",
+                    "--",
+                    "--check",
+                ],
+            )?;
+            cargo(
+                root,
+                &["test", "--locked", "--manifest-path", "bench/Cargo.toml"],
+            )?;
+            run(Command::new("python3").current_dir(root).args([
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "bench",
+                "-p",
+                "test_*.py",
+            ]))
+        }
+        "bench" => {
+            cargo(root, &["build", "--locked", "--release", "--bins"])?;
+            let mut parameters = vec!["test_rig/local.py", "--bench", "--release"];
+            parameters.extend(args.iter().skip(1).map(String::as_str));
+            python(root, &parameters)
+        }
+        "stack" => {
+            let engine = std::env::var("CONTAINER_ENGINE").unwrap_or_else(|_| "docker".into());
+            run(Command::new(engine)
+                .current_dir(root)
+                .args(["compose", "up", "--build"]))
+        }
+        "minikube-up" => {
+            let driver = std::env::var("MINIKUBE_DRIVER").unwrap_or_else(|_| "docker".into());
+            let cpus = std::env::var("MINIKUBE_CPUS").unwrap_or_else(|_| "4".into());
+            let memory = std::env::var("MINIKUBE_MEMORY").unwrap_or_else(|_| "4096".into());
+            mk(
+                root,
+                &[
+                    "start", "--driver", &driver, "--cpus", &cpus, "--memory", &memory,
+                ],
+            )?;
+            dispatch(root, &["minikube-build".into()])?;
+            dispatch(root, &["minikube-deploy".into()])
+        }
+        "minikube-build" => minikube_build(root, &args[1..]),
+        "minikube-deploy" => {
+            require_minikube_images(
+                root,
+                &[
+                    "sat-tel-rust:demo",
+                    "sat-tel-python:demo",
+                    "sat-tel-recorder:demo",
+                    "sat-tel-gateway:demo",
+                    "sat-tel-rig:demo",
+                ],
+            )?;
+            mk(
+                root,
+                &["kubectl", "--", "apply", "-f", "deploy/k8s/stack.yaml"],
+            )?;
+            mk(
+                root,
+                &[
+                    "kubectl",
+                    "--",
+                    "-n",
+                    "sat-tel",
+                    "rollout",
+                    "restart",
+                    "deployment",
+                ],
+            )?;
+            for app in ["rust", "python", "recorder", "gateway"] {
+                if let Err(error) = mk(
+                    root,
+                    &[
+                        "kubectl",
+                        "--",
+                        "-n",
+                        "sat-tel",
+                        "rollout",
+                        "status",
+                        &format!("deployment/sat-tel-{app}"),
+                        "--timeout=300s",
+                    ],
+                ) {
+                    // Preserve the failed rollout's status; diagnostics are best effort.
+                    let _ = mk(
+                        root,
+                        &[
+                            "kubectl", "--", "-n", "sat-tel", "get", "pods", "-o", "wide",
+                        ],
+                    );
+                    let _ = mk(
+                        root,
+                        &[
+                            "kubectl",
+                            "--",
+                            "-n",
+                            "sat-tel",
+                            "get",
+                            "events",
+                            "--sort-by=.lastTimestamp",
+                        ],
+                    );
+                    return Err(error);
+                }
+            }
+            Ok(())
+        }
+        "minikube-open" => mk(
+            root,
+            &[
+                "kubectl",
+                "--",
+                "-n",
+                "sat-tel",
+                "port-forward",
+                "service/sat-tel-gateway",
+                "8080:8080",
+                "--address=127.0.0.1",
+            ],
+        ),
+        "minikube-bench" => {
+            if args.len() > 2
+                || args
+                    .get(1)
+                    .is_some_and(|value| value != "1" && value != "4")
+            {
+                return Err("Usage: ./run.sh minikube-bench [1|4]".into());
+            }
+            let mut command = Command::new("python3");
+            command
+                .current_dir(root)
+                .args(["test_rig/cluster.py", "run"]);
+            if let Some(cpus) = args.get(1) {
+                command.args(["--cpus", cpus]);
+            }
+            run(&mut command)
+        }
+        "minikube-bench-report" => run(Command::new("python3")
+            .current_dir(root)
+            .args(["test_rig/cluster.py", "report"])),
+        "minikube-bench-logs" => mk(
+            root,
+            &[
+                "kubectl",
+                "--",
+                "-n",
+                "sat-tel",
+                "logs",
+                "-f",
+                "job/sat-tel-throughput",
+                "--pod-running-timeout=120s",
+            ],
+        ),
+        "minikube-status" => mk(
+            root,
+            &[
+                "kubectl",
+                "--",
+                "-n",
+                "sat-tel",
+                "get",
+                "pods,services,pvc,jobs",
+            ],
+        ),
+        "minikube-stop" => mk(root, &["stop"]),
         "b" | "build" => {
             cargo(root, &["build", "--locked"])?;
             npm(root, &["run", "build"])
