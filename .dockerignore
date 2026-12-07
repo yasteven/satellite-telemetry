@@ -17,3 +17,7 @@ recordings
 results
 
 bench/target
+
+# Source dumps and local release reports
+cat_all*
+**/cat_all*

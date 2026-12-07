@@ -1,5 +1,100 @@
 # Sat-Tel
 
+## Customer requirements and Docker quickstart
+
+This v0.6 submission includes the React/TypeScript cockpit, independent Rust/Axum
+and Python/FastAPI telemetry APIs, Kubernetes manifests, throughput testing and
+basic screen/microphone recording with playback.
+
+**Prerequisites: Docker Engine with the Docker Compose plugin. No host Cargo,
+Rust, Node.js or Python installation is required for these commands.** Compilers
+and frontend dependencies run inside the build containers.
+
+From this repository, build and start the complete application in one line:
+
+```sh
+docker compose up --build -d
+```
+
+Open **http://localhost:8080**. The header's Rust/Python selector chooses the API.
+Both APIs have independent in-memory stores; restarting an API clears its
+telemetry. Bundled archive data works without a live satellite-data connection.
+Recordings use a separate service and persistent volume. Rendering runs in the
+browser; the backend does not require CUDA or a GPU.
+
+| Required backend behavior | Implementation |
+| --- | --- |
+| GET /telemetry | List readings; optional exact satelliteId/status filters combined with AND |
+| POST /telemetry | satelliteId, timestamp, altitude, velocity and status; 201 plus UUID and Location |
+| GET /telemetry/:id | Retrieve the saved reading; 404 for an absent UUID |
+| DELETE /telemetry/:id | 204; the reading remains deleted for this API session |
+| Runtime storage | In-memory data shared across requests; no persistence across API restarts |
+| Timestamp validation | ISO 8601/RFC3339 with an explicit timezone, normalized to UTC |
+| Measurement validation | Finite, positive altitude (km) and velocity (km/s) |
+| Bonuses | Pagination with limit/offset and X-Total-Count, API tests and Docker |
+
+The frontend displays all five fields, filters by satellite ID and health,
+validates additions, deletes readings, sorts and paginates, and shows loading and
+request errors. Component and browser tests are included. The [requirements
+checklist](docs/requirements.md) links the implementation and remaining manual
+verification. The [API guide](docs/api.md) describes assumptions and examples.
+
+To exercise the demo, switch APIs; add a valid reading; try an invalid timestamp
+or non-positive measurement; apply both filters; sort/page; retrieve its UUID
+through GET /telemetry/:id; then delete it and confirm GET returns 404.
+
+### Optional address, port and data changes
+
+Use another local port (for example when Minikube already occupies 8080):
+
+```sh
+SAT_TEL_PORT=8082 RECORDING_ORIGIN=http://localhost:8082 docker compose up --build -d
+```
+
+Expose the viewer on the host's LAN interface instead of loopback:
+
+```sh
+SAT_TEL_BIND=0.0.0.0 docker compose up --build -d
+```
+
+Open http://HOST_LAN_IP:8080 on another device. Camera/microphone, screen capture
+and WebGPU need a supported browser and a secure context; LAN HTTP does not have
+localhost's exception. For an HTTPS gateway, set RECORDING_ORIGIN to its exact
+browser origin. Public orbital predictions can be selected with:
+
+```sh
+SATELLITE_FEED=stations docker compose up --build -d
+```
+
+Inspect or stop the containers without removing the recording volume:
+
+```sh
+docker compose ps
+docker compose logs --tail=100
+docker compose down
+```
+
+### Container tests and throughput demonstration
+
+The Rust image build runs Rust API tests and frontend component tests/build.
+With the application running, build/run the shared API contract and throughput
+rig (both Rust and Python targets) in containers:
+
+```sh
+docker compose --profile bench build test-rig && docker compose --profile bench run --rm test-rig
+```
+
+Read the terminal comparison or **http://localhost:8080/benchmarks/latest.html**.
+The in-container Python load generator is a demonstration, not the preferred
+maximum-throughput measurement. The [LAN benchmark guide](docs/lan-benchmark.md)
+describes the native external tester and measured Kubernetes comparisons.
+See [VALIDATION.md](VALIDATION.md) for actual test evidence and platform limits.
+
+The sections below describe the architecture and optional developer workflows;
+their host toolchains are unnecessary for the Docker launch above.
+
+---
+
 **Repository:** [yasteven/satellite-telemetry](https://github.com/yasteven/satellite-telemetry)
 
 Satellite telemetry dashboard: a **React / TypeScript** cockpit with a primary
@@ -33,7 +128,7 @@ and tests still establish the application behavior.
 The customer allows a backend framework of our choice. FastAPI provides a
 separate Python version for API parity and a measured implementation comparison.
 
-## Run locally
+## Optional native development (host toolchains)
 
 Requirements: current stable Rust, a C compiler, Node.js 24 and npm. On Ubuntu,
 install `build-essential` and `ca-certificates` for the Rust TLS dependency.

@@ -20,3 +20,6 @@ __pycache__/
 # Downloaded update installers are disposable; application code lives in src/,
 # frontend/, tool/, bench/, python_backend/ and test_rig/.
 /sat_tel_*_20??????*.py
+
+# Source dumps and local release reports
+cat_all*

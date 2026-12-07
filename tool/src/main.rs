@@ -301,6 +301,7 @@ fn export_source(root: &Path) -> Result<()> {
             let kind = entry.file_type()?;
             if kind.is_symlink()
                 || name.starts_with('.')
+                || name.starts_with("cat_all")
                 || [
                     "target",
                     "info",
