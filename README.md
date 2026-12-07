@@ -1,5 +1,31 @@
 # Sat-Tel
 
+![Sat-Tel](docs/images/sat-tel-demo-20261207.webp)
+
+
+WAIT! Don't waste your time reading this and searching through code. Instead, I do that for you in this video:
+
+https://www.youtube.com/watch?v=HOcEq0_WPoA
+
+First few minutes are rambling and referencing this README. 
+Basically: Test was strict on backend with the REST API and lax with the technology; I went with Axum Rust and used a strict lock-free async actor architecture. 1st commit of this project is that initial working version. This version included Kubernetes setup and a Fast API phython-based version of the backend. 
+
+@2:40, I show the backend responding as specified to a test suite for the scope of the REST API 
+
+@7:00, I show the result of throughput testing of Rust vs Python on the backend as docker containers in Minikube. Rust ~2-10x better performance.
+
+
+Throughout the video, I show the frontend being used; the specified telemetry record adding happens at 
+
+@8:35, I explain why I wanted video record/playback/download functionality. This youtube video is such a recording; My webcam video is displayed on one side of the selected satellite, playback of screen + audio capture videos can be projected onto the earth from a selected satellite. 
+
+@10:49, You have a glimpse at a recording of a 5k satellite simulation.
+
+Here I show the app looks great on mobile also: 
+
+https://www.youtube.com/watch?v=G-M9it-UVOk
+
+
 ## Customer requirements and Docker quickstart
 
 This v0.6 submission includes the React/TypeScript cockpit, independent Rust/Axum
