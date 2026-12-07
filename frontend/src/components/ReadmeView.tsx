@@ -8,10 +8,12 @@ import architecture from '../../../docs/architecture.md?raw';
 import validation from '../../../VALIDATION.md?raw';
 import sources from '../../../docs/data-sources.md?raw';
 import bonus from '../../../docs/bonus.md?raw';
+import cockpitUpdate from '../../../docs/cockpit-update.md?raw';
 import lanBenchmark from '../../../docs/lan-benchmark.md?raw';
 import { Icon } from './Icon';
 
 const documents: Record<string, { title: string; markdown: string }> = {
+  'docs/cockpit-update.md': { title: 'Cockpit & viewer test', markdown: cockpitUpdate },
   'README.md': { title: 'README', markdown: readme },
   'docs/requirements.md': { title: 'Requirements & next steps', markdown: requirements },
   'docs/api.md': { title: 'API guide', markdown: apiGuide },

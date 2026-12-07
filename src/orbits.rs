@@ -1,11 +1,15 @@
 use crate::{
     config::OrbitSource,
     error::{ApiError, Result},
+    manual_orbit::ManualOrbit,
     model::OrbitState,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinSet,
@@ -21,8 +25,16 @@ pub const EARTH_POLAR_RADIUS_KM: f64 = 6356.752314245;
 
 #[derive(Clone)]
 struct Satellite {
+    manual_id: Option<String>,
     elements: sgp4::Elements,
     constants: sgp4::Constants,
+}
+impl Satellite {
+    fn id(&self) -> String {
+        self.manual_id
+            .clone()
+            .unwrap_or_else(|| self.elements.norad_id.to_string())
+    }
 }
 type Catalog = Vec<Satellite>;
 const DEMO_CSV: &[u8] = include_bytes!("../assets/demo-orbits-20261204.csv");
@@ -93,6 +105,8 @@ pub struct SatelliteList {
 }
 
 enum Command {
+    GetManual(String, oneshot::Sender<Result<ManualOrbit>>),
+    PutManual(String, ManualOrbit, oneshot::Sender<Result<ManualOrbit>>),
     Scene(oneshot::Sender<SceneFrame>),
     List(oneshot::Sender<SatelliteList>),
     Sample(String, oneshot::Sender<Result<OrbitState>>),
@@ -119,6 +133,12 @@ impl OrbitHandle {
             .map_err(|_| ApiError::unavailable("Orbit response timed out"))?
             .map_err(|_| ApiError::unavailable("Orbit actor stopped"))
     }
+    pub async fn manual(&self, id: String) -> Result<ManualOrbit> {
+        self.request(|tx| Command::GetManual(id, tx)).await?
+    }
+    pub async fn put_manual(&self, id: String, orbit: ManualOrbit) -> Result<ManualOrbit> {
+        self.request(|tx| Command::PutManual(id, orbit, tx)).await?
+    }
     pub async fn scene(&self) -> Result<SceneFrame> {
         self.request(Command::Scene).await
     }
@@ -137,6 +157,7 @@ pub struct OrbitActor {
     source: OrbitSource,
     client: reqwest::Client,
     catalog: Catalog,
+    manual: BTreeMap<String, (ManualOrbit, Satellite)>,
     frame: Vec<OrbitState>,
     frame_time: DateTime<Utc>,
     status: FeedStatus,
@@ -177,6 +198,7 @@ impl OrbitActor {
                 source,
                 client,
                 catalog: vec![],
+                manual: BTreeMap::new(),
                 frame: vec![],
                 frame_time: Utc::now(),
                 rx,
@@ -253,7 +275,10 @@ impl OrbitActor {
         self.status.loading = false;
         match result {
             Ok(catalog) => {
-                self.catalog = catalog;
+                self.catalog = catalog
+                    .into_iter()
+                    .filter(|s| !self.manual.contains_key(&s.id()))
+                    .collect();
                 self.status.catalog_count = self.catalog.len();
                 self.status.last_success = Some(Utc::now());
                 self.status.last_error = None;
@@ -286,6 +311,44 @@ impl OrbitActor {
         }
     }
 
+    fn find(&self, id: &str) -> Option<&Satellite> {
+        self.manual
+            .get(id)
+            .map(|(_, s)| s)
+            .or_else(|| self.catalog.iter().find(|s| s.id() == id))
+    }
+
+    fn put_manual(&mut self, id: String, orbit: ManualOrbit) -> Result<ManualOrbit> {
+        if self.catalog.iter().any(|s| s.id() == id) {
+            return Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "catalog_id",
+                "Choose a manual satellite ID that is not in the catalog",
+            ));
+        }
+        if !self.manual.contains_key(&id) && self.manual.len() >= 128 {
+            return Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "orbit_full",
+                "At most 128 manual orbits are supported",
+            ));
+        }
+        let orbit = orbit.validate()?;
+        let elements = orbit.elements()?;
+        let constants = sgp4::Constants::from_elements(&elements)
+            .map_err(|e| ApiError::invalid(e.to_string()))?;
+        let satellite = Satellite {
+            manual_id: Some(id.clone()),
+            elements,
+            constants,
+        };
+        // Validate at the running scene clock before changing an existing orbit.
+        predict(&satellite, self.clock_time(), "manual_sgp4").map_err(ApiError::invalid)?;
+        self.manual.insert(id, (orbit.clone(), satellite));
+        self.update_frame(self.clock_time());
+        Ok(orbit)
+    }
+
     fn update_frame(&mut self, timestamp: DateTime<Utc>) {
         let source = self.source_label();
         self.frame = self
@@ -293,12 +356,31 @@ impl OrbitActor {
             .iter()
             .filter_map(|satellite| predict(satellite, timestamp, source).ok())
             .collect();
-        self.status.unavailable_predictions = self.catalog.len() - self.frame.len();
+        self.frame.extend(
+            self.manual
+                .values()
+                .filter_map(|(_, satellite)| predict(satellite, timestamp, "manual_sgp4").ok()),
+        );
+        self.status.catalog_count = self.catalog.len() + self.manual.len();
+        self.status.unavailable_predictions = self.status.catalog_count - self.frame.len();
         self.frame_time = timestamp;
     }
 
     fn handle(&mut self, command: Command) {
         match command {
+            Command::GetManual(id, tx) => {
+                let _ = tx.send(
+                    self.manual
+                        .get(&id)
+                        .map(|(o, _)| o.clone())
+                        .ok_or_else(|| ApiError::missing("Manual orbit not found")),
+                );
+            }
+            Command::PutManual(id, orbit, tx) => {
+                if !tx.is_closed() {
+                    let _ = tx.send(self.put_manual(id, orbit));
+                }
+            }
             Command::Scene(tx) => {
                 let _ = tx.send(SceneFrame {
                     timestamp: self.frame_time,
@@ -322,8 +404,9 @@ impl OrbitActor {
                 let satellites = self
                     .catalog
                     .iter()
+                    .chain(self.manual.values().map(|(_, s)| s))
                     .map(|s| SatelliteInfo {
-                        satellite_id: s.elements.norad_id.to_string(),
+                        satellite_id: s.id(),
                         name: s
                             .elements
                             .object_name
@@ -338,15 +421,11 @@ impl OrbitActor {
                 });
             }
             Command::Sample(id, tx) => {
-                let result = if self.catalog.is_empty() {
+                let result = if self.catalog.is_empty() && self.manual.is_empty() {
                     Err(ApiError::unavailable(
                         "No orbital catalog is loaded; enable a feed and inspect GET /satellites",
                     ))
-                } else if let Some(satellite) = self
-                    .catalog
-                    .iter()
-                    .find(|s| s.elements.norad_id.to_string() == id)
-                {
+                } else if let Some(satellite) = self.find(&id) {
                     predict(satellite, self.clock_time(), self.source_label())
                         .map_err(ApiError::unavailable)
                 } else {
@@ -357,18 +436,13 @@ impl OrbitActor {
                 let _ = tx.send(result);
             }
             Command::Track(id, timestamp, reply) => {
-                if self.catalog.is_empty() {
+                if self.catalog.is_empty() && self.manual.is_empty() {
                     let _ = reply.send(Err(ApiError::unavailable("No orbital catalog is loaded")));
                 } else if self.track_jobs.len() >= 4 {
                     let _ = reply.send(Err(ApiError::unavailable(
                         "Track workers are busy; retry shortly",
                     )));
-                } else if let Some(satellite) = self
-                    .catalog
-                    .iter()
-                    .find(|s| s.elements.norad_id.to_string() == id)
-                    .cloned()
-                {
+                } else if let Some(satellite) = self.find(&id).cloned() {
                     let timestamp = timestamp.unwrap_or_else(|| self.clock_time());
                     let source = self.source_label();
                     // CPU work is bounded to 181 samples and four owned jobs.
@@ -446,6 +520,7 @@ fn parse_catalog(bytes: &[u8]) -> std::result::Result<Catalog, String> {
         let constants =
             sgp4::Constants::from_elements(&elements).map_err(|e| format!("Invalid orbit: {e}"))?;
         catalog.push(Satellite {
+            manual_id: None,
             elements,
             constants,
         });
@@ -495,7 +570,7 @@ fn predict(
         .atan2(p - (a * a - b * b) / a * theta.cos().powi(3))
         .to_degrees();
     Ok(OrbitState {
-        satellite_id: satellite.elements.norad_id.to_string(),
+        satellite_id: satellite.id(),
         name: satellite
             .elements
             .object_name
@@ -511,7 +586,11 @@ fn predict(
         altitude,
         velocity,
         reference_frame: "TEME",
-        source,
+        source: if satellite.manual_id.is_some() {
+            "manual_sgp4"
+        } else {
+            source
+        },
         stale: age.num_seconds().abs() > 3 * 24 * 60 * 60,
     })
 }
@@ -553,7 +632,7 @@ fn make_track(
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(OrbitTrack {
-        satellite_id: satellite.elements.norad_id.to_string(),
+        satellite_id: satellite.id(),
         start_timestamp: timestamp,
         period_minutes,
         reference_frame: "PEF",

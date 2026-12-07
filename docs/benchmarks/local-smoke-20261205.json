@@ -1,0 +1,154 @@
+{
+  "deployment": "local services; no container CPU isolation",
+  "schemaVersion": 1,
+  "timestamp": "2026-12-05T21:14:21.018349+00:00",
+  "rig": {
+    "python": "3.12.16",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "cpuCount": 9
+  },
+  "configuration": {
+    "targets": "rust=http://127.0.0.1:18080,python=http://127.0.0.1:18081",
+    "concurrency": [
+      4
+    ],
+    "seconds": 2.0,
+    "warmup": 1.0,
+    "repeats": 1,
+    "entries": 200,
+    "output": "results/local-smoke.json"
+  },
+  "methodology": "Sequential targets; alternating order by repeat; keep-alive; closed-loop clients; per-request latency including failures; setup/warmup excluded; elapsed includes in-flight drain; no GPU or orbit propagation workload",
+  "results": [
+    {
+      "workload": "get_one",
+      "concurrency": 4,
+      "seconds": 2.003,
+      "requests": 1912,
+      "successfulRequests": 1912,
+      "errors": 0,
+      "successfulRequestsPerSecond": 954.76,
+      "latencyMs": {
+        "p50": 3.497,
+        "p95": 4.263,
+        "p99": 5.402
+      },
+      "statusCounts": {
+        "200": 1912
+      },
+      "failureExamples": [],
+      "sampleLimitReached": false,
+      "target": "rust",
+      "repeat": 1
+    },
+    {
+      "workload": "filtered_list",
+      "concurrency": 4,
+      "seconds": 2.002,
+      "requests": 1938,
+      "successfulRequests": 1938,
+      "errors": 0,
+      "successfulRequestsPerSecond": 968.03,
+      "latencyMs": {
+        "p50": 3.892,
+        "p95": 4.706,
+        "p99": 5.982
+      },
+      "statusCounts": {
+        "200": 1938
+      },
+      "failureExamples": [],
+      "sampleLimitReached": false,
+      "target": "rust",
+      "repeat": 1
+    },
+    {
+      "workload": "crud",
+      "concurrency": 4,
+      "seconds": 2.004,
+      "requests": 1851,
+      "successfulRequests": 1851,
+      "errors": 0,
+      "successfulRequestsPerSecond": 923.43,
+      "latencyMs": {
+        "p50": 3.938,
+        "p95": 5.2,
+        "p99": 10.522
+      },
+      "statusCounts": {
+        "201": 617,
+        "200": 617,
+        "204": 617
+      },
+      "failureExamples": [],
+      "sampleLimitReached": false,
+      "target": "rust",
+      "repeat": 1
+    },
+    {
+      "workload": "get_one",
+      "concurrency": 4,
+      "seconds": 2.001,
+      "requests": 1008,
+      "successfulRequests": 1008,
+      "errors": 0,
+      "successfulRequestsPerSecond": 503.71,
+      "latencyMs": {
+        "p50": 6.544,
+        "p95": 17.451,
+        "p99": 24.384
+      },
+      "statusCounts": {
+        "200": 1008
+      },
+      "failureExamples": [],
+      "sampleLimitReached": false,
+      "target": "python",
+      "repeat": 1
+    },
+    {
+      "workload": "filtered_list",
+      "concurrency": 4,
+      "seconds": 2.003,
+      "requests": 840,
+      "successfulRequests": 840,
+      "errors": 0,
+      "successfulRequestsPerSecond": 419.3,
+      "latencyMs": {
+        "p50": 7.952,
+        "p95": 18.16,
+        "p99": 29.903
+      },
+      "statusCounts": {
+        "200": 840
+      },
+      "failureExamples": [],
+      "sampleLimitReached": false,
+      "target": "python",
+      "repeat": 1
+    },
+    {
+      "workload": "crud",
+      "concurrency": 4,
+      "seconds": 2.012,
+      "requests": 1080,
+      "successfulRequests": 1080,
+      "errors": 0,
+      "successfulRequestsPerSecond": 536.75,
+      "latencyMs": {
+        "p50": 7.116,
+        "p95": 9.764,
+        "p99": 13.72
+      },
+      "statusCounts": {
+        "201": 360,
+        "200": 360,
+        "204": 360
+      },
+      "failureExamples": [],
+      "sampleLimitReached": false,
+      "target": "python",
+      "repeat": 1
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 use crate::{
     error::{ApiError, Result},
-    model::{ListQuery, NewTelemetry, Telemetry},
+    manual_orbit::ManualOrbit,
+    model::{ListQuery, NewTelemetry, Telemetry, checked_text},
     orbits::{OrbitHandle, OrbitTrack, SatelliteList, SceneFrame},
     store::StoreHandle,
 };
@@ -35,10 +36,16 @@ pub fn router(
     let mut app = Router::new()
         .route("/health", get(health))
         .route("/telemetry", get(list).post(create))
-        .route("/telemetry/{id}", get(get_one).delete(delete))
+        .route("/telemetry/{id}", get(get_one).delete(delete).put(update))
         .route("/satellites", get(satellites))
         .route("/satellites/{id}/sample", post(sample))
         .route("/satellites/{id}/track", get(track))
+        .route(
+            "/manual-orbits/{id}",
+            get(manual_orbit).put(put_manual_orbit),
+        )
+        .route("/manual-orbits/{id}/track", get(manual_track))
+        .route("/manual-orbits/{id}/sample", post(manual_sample))
         .route("/scene", get(scene))
         .route_service("/", ServeFile::new(frontend_dir.join("index.html")))
         .nest_service("/assets", ServeDir::new(frontend_dir.join("assets")))
@@ -57,7 +64,7 @@ pub fn router(
         app = app.layer(
             CorsLayer::new()
                 .allow_origin(origin)
-                .allow_methods([Method::GET, Method::POST, Method::DELETE])
+                .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::PUT])
                 .allow_headers([header::CONTENT_TYPE])
                 .expose_headers([
                     header::LOCATION,
@@ -97,12 +104,14 @@ async fn track(
 struct Health {
     status: &'static str,
     telemetry_entries: usize,
+    max_entries: usize,
 }
 
 async fn health(State(state): State<AppState>) -> Result<Json<Health>> {
     Ok(Json(Health {
         status: "ok",
         telemetry_entries: state.store.count().await?,
+        max_entries: state.store.max_entries,
     }))
 }
 
@@ -187,6 +196,89 @@ async fn sample(
     // Request/reply awaits belong to this short-lived HTTP edge, not to either
     // actor. A stalled provider cannot hold the telemetry actor's mailbox.
     let orbit = state.orbits.sample(id.to_string()).await?;
+    let reading = NewTelemetry {
+        satellite_id: orbit.satellite_id.clone(),
+        timestamp: orbit.timestamp.to_rfc3339(),
+        altitude: orbit.altitude,
+        velocity: orbit.velocity,
+        status: "unknown".into(),
+    }
+    .validate()?;
+    Ok(created(state.store.insert(reading, Some(orbit)).await?))
+}
+
+async fn update(
+    State(state): State<AppState>,
+    path: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<NewTelemetry>, JsonRejection>,
+) -> Result<Json<Telemetry>> {
+    let Json(input) = body.map_err(|e| {
+        ApiError::new(
+            if e.status() == StatusCode::UNPROCESSABLE_ENTITY {
+                StatusCode::BAD_REQUEST
+            } else {
+                e.status()
+            },
+            "invalid_request",
+            e.body_text(),
+        )
+    })?;
+    Ok(Json(
+        state
+            .store
+            .update(path_id(path)?, input.validate()?)
+            .await?,
+    ))
+}
+async fn manual_orbit(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ManualOrbit>> {
+    Ok(Json(
+        state
+            .orbits
+            .manual(checked_text(&id, "satelliteId", 64)?)
+            .await?,
+    ))
+}
+async fn put_manual_orbit(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: std::result::Result<Json<ManualOrbit>, JsonRejection>,
+) -> Result<Json<ManualOrbit>> {
+    let Json(input) = body.map_err(|e| {
+        ApiError::new(
+            if e.status() == StatusCode::UNPROCESSABLE_ENTITY {
+                StatusCode::BAD_REQUEST
+            } else {
+                e.status()
+            },
+            "invalid_request",
+            e.body_text(),
+        )
+    })?;
+    Ok(Json(
+        state
+            .orbits
+            .put_manual(checked_text(&id, "satelliteId", 64)?, input)
+            .await?,
+    ))
+}
+async fn manual_track(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: std::result::Result<Query<TrackQuery>, QueryRejection>,
+) -> Result<Json<OrbitTrack>> {
+    let Query(query) = query.map_err(|e| ApiError::invalid(e.body_text()))?;
+    state.orbits.manual(id.clone()).await?;
+    Ok(Json(state.orbits.track(id, query.timestamp).await?))
+}
+async fn manual_sample(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, HeaderMap, Json<Telemetry>)> {
+    state.orbits.manual(id.clone()).await?;
+    let orbit = state.orbits.sample(id).await?;
     let reading = NewTelemetry {
         satellite_id: orbit.satellite_id.clone(),
         timestamp: orbit.timestamp.to_rfc3339(),

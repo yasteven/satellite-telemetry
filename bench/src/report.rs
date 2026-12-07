@@ -160,7 +160,7 @@ impl Report {
         }) {
             out.push_str("CAUTION: tester CPU approached saturation in at least one trial. This may limit throughput.\n");
         }
-        out.push_str("A throughput plateau can also be the server or LAN. Check host CPU/throttling and network bandwidth.\nThe host helper allows 4 CPU per backend; Rust has 4 workers, Python retains 1 worker and one shared store.\n");
+        out.push_str("A throughput plateau can also be the server or LAN. Check host CPU/throttling and network bandwidth.\nminikube-lan reports Kubernetes CPU settings; Python retains 1 worker and one coherent store.\n");
         for note in &self.notes {
             writeln!(out, "NOTE: {note}").unwrap();
         }

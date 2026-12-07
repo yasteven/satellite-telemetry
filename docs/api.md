@@ -43,7 +43,7 @@ readings. Errors use `{"error":{"code":"...","message":"..."}}`.
   UTC; the form's datetime input is explicitly UTC.
 - IDs/status are trimmed, reject controls, and allow 64/32 UTF-8 bytes. Unknown
   JSON/query fields are rejected. JSON bodies are limited to 8 KiB.
-- Storage is an actor-owned in-memory map, default capacity 10,000. Capacity gives
+- Storage is an actor-owned in-memory map, default capacity 100,000. Capacity gives
   `409`; readings are never silently evicted. Restart clears the log (archive mode
   then seeds its five initial samples again).
 - Catalog-derived states are **SGP4 predictions**, not received spacecraft
@@ -63,7 +63,7 @@ readings. Errors use `{"error":{"code":"...","message":"..."}}`.
 | Variable | Default / purpose |
 | --- | --- |
 | `BIND_ADDR` | `127.0.0.1:8080`; container uses `0.0.0.0:8080` |
-| `MAX_ENTRIES` | `10000`, permitted range 1–100000 |
+| `MAX_ENTRIES` | `100000`, permitted range 1–100000 |
 | `SATELLITE_FEED` | `off`, `demo`, or a small CelesTrak group |
 | `SATELLITE_CSV` | Local CSV instead of a feed |
 | `FRONTEND_DIR` | `frontend/dist`; container uses `/app/frontend` |

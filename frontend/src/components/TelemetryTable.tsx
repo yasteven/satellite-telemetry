@@ -26,7 +26,9 @@ export function TelemetryTable({
   deleting,
   onAdd,
   onRetry,
+  fetchMs,
 }: {
+  fetchMs?: number | null;
   entries: Telemetry[];
   total: number;
   query: Query;
@@ -34,7 +36,7 @@ export function TelemetryTable({
   loading: boolean;
   error: string;
   selected: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, entry?: Telemetry) => void;
   onDelete: (id: string) => void;
   deleting: Set<string>;
   onAdd: () => void;
@@ -71,10 +73,15 @@ export function TelemetryTable({
           <h2 id="journal-title">Telemetry log</h2>
           <span className="count-pill">{total}</span>
         </div>
-        <button className="button primary" onClick={onAdd}>
-          <Icon name="plus" />
-          Add entry
-        </button>
+        <div className="journal-actions">
+          <button className="button" disabled={loading} onClick={onRetry}>
+            Refresh telemetry
+          </button>
+          <button className="button primary" onClick={onAdd}>
+            <Icon name="plus" />
+            Add entry
+          </button>
+        </div>
       </div>
       <div className="table-filters">
         <label className="search-field">
@@ -142,7 +149,7 @@ export function TelemetryTable({
                   <button
                     className="satellite-link"
                     aria-label={`Select satellite ${entry.satelliteId}`}
-                    onClick={() => onSelect(entry.satelliteId)}
+                    onClick={() => onSelect(entry.satelliteId, entry)}
                   >
                     <Icon name="satellite" />
                     <span>
@@ -207,9 +214,46 @@ export function TelemetryTable({
           {total
             ? `${query.offset + 1}–${Math.min(query.offset + entries.length, total)} of ${total} entries`
             : '0 entries'}
-          <span className="footer-note"> · Stored for this server session</span>
+          <span className="footer-note">
+            {' '}
+            · Stored for this server session{fetchMs != null && ` · Fetch ${fetchMs.toFixed(0)} ms`}
+          </span>
         </span>
         <div className="pagination">
+          <button
+            className="icon-button"
+            aria-label="First page"
+            disabled={loading || query.offset === 0}
+            onClick={() => setQuery({ ...query, offset: 0 })}
+          >
+            «
+          </button>
+          <form
+            className="page-jump"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const page = Number(new FormData(event.currentTarget).get('page'));
+              if (Number.isInteger(page) && page > 0)
+                setQuery({
+                  ...query,
+                  offset:
+                    (Math.min(page, Math.max(1, Math.ceil(total / PAGE_SIZE))) - 1) * PAGE_SIZE,
+                });
+            }}
+          >
+            <input
+              key={query.offset}
+              name="page"
+              type="number"
+              min="1"
+              max={Math.max(1, Math.ceil(total / PAGE_SIZE))}
+              aria-label="Go to page"
+              defaultValue={Math.floor(query.offset / PAGE_SIZE) + 1}
+            />
+            <button className="icon-button" disabled={loading}>
+              Go
+            </button>
+          </form>
           <button
             className="icon-button"
             aria-label="Previous page"
@@ -228,6 +272,19 @@ export function TelemetryTable({
             onClick={() => setQuery({ ...query, offset: query.offset + PAGE_SIZE })}
           >
             <Icon name="chevron" />
+          </button>
+          <button
+            className="icon-button"
+            aria-label="Last page"
+            disabled={loading || query.offset + PAGE_SIZE >= total}
+            onClick={() =>
+              setQuery({
+                ...query,
+                offset: Math.max(0, Math.ceil(total / PAGE_SIZE) - 1) * PAGE_SIZE,
+              })
+            }
+          >
+            »
           </button>
         </div>
       </div>

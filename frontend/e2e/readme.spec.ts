@@ -37,10 +37,10 @@ test('title opens repository documentation and restores the same cockpit', async
     page.getByRole('heading', { name: 'Requirements and next steps', exact: true }),
   ).toBeVisible();
   await expect(page.getByRole('row').filter({ hasText: 'Backend repository link' })).toContainText(
-    'Pending',
+    'Linked',
   );
   await expect(page.getByRole('row').filter({ hasText: 'Docker bonus' })).toContainText(
-    'runtime check pending',
+    'Verified on Jetson / Minikube',
   );
   await page.getByRole('button', { name: 'return to the README', exact: true }).click();
   await page.getByRole('button', { name: 'API guide', exact: true }).last().click();

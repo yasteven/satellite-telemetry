@@ -2,12 +2,36 @@
 
 **Repository:** [yasteven/satellite-telemetry](https://github.com/yasteven/satellite-telemetry)
 
-
-Satellite telemetry dashboard: a **React / TypeScript** cockpit with independent **Rust / Axum**
-and **Python / FastAPI** REST APIs. The table supports filtering, adding, deleting, sorting and pagination.
+Satellite telemetry dashboard: a **React / TypeScript** cockpit with a primary
+**Rust / Axum** backend and an independent **Python / FastAPI** implementation of
+the same REST API. The table supports filtering, adding, deleting, sorting and pagination.
 A browser-rendered WebGPU globe and 2D ground-track map share satellite selection,
 with WebGL2 fallback. Click the **Sat-Tel** title to switch between the cockpit and
 this README; selections, camera position, display options and filters are retained.
+
+**README >**, **COCKPIT**, **WATCHME ▶**, **RECORD 📷** and **FLIP 🪞 >** share
+one compact header group directly beside the title. WATCHME opens saved playback;
+RECORD / **STOP 🔴** controls capture; FLIP moves both information panes. Manual readings and mean orbital
+elements are editable in the selected-satellite pane. See the
+[cockpit controls and viewer load test](docs/cockpit-update.md).
+
+## Why Rust
+
+The main reasons are **performance and compile-time safety guarantees**. The LAN
+comparison below shows substantially higher throughput and lower latency from
+this Rust backend. Rust's [ownership and borrowing rules](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html)
+enforce memory safety, and its [concurrency type checks](https://doc.rust-lang.org/book/ch16-00-concurrency.html)
+prevent data races in safe Rust. Actor-owned state and typed messages make the
+service's ownership and concurrency boundaries explicit.
+
+A secondary benefit is **AI-assisted development**: strong types, explicit error
+handling and compiler feedback help catch invalid generated code before it runs,
+making it easier to develop and review correct implementations. This is an
+engineering reason for the choice, not a measured AI-accuracy result. Validation
+and tests still establish the application behavior.
+
+The customer allows a backend framework of our choice. FastAPI provides a
+separate Python version for API parity and a measured implementation comparison.
 
 ## Run locally
 
@@ -49,7 +73,7 @@ Catalogs refresh every two hours. Reuse the archive during repeated development.
   and completion lanes keep I/O waits outside their `select!` callbacks.
 - Telemetry uses an in-memory map shared across requests. Restart clears it;
   archive mode seeds five readings once at startup. Deletion stays deleted during
-  runtime. At the default 10,000-entry limit, inserts return an explicit error.
+  runtime. At the default 100,000-entry limit, inserts return an explicit error.
 - Timestamps require ISO 8601/RFC3339 with a timezone and display in UTC. Altitude
   is positive km; velocity is positive km/s. Both frontend and backend validate.
 - A reading has its own UUID. `satelliteId` identifies a satellite and may be any
@@ -79,21 +103,65 @@ For live data: `SATELLITE_FEED=stations docker compose up`.
 
 ## Native LAN throughput test
 
+Measured on **2026-12-06**: both backends stayed in Kubernetes on the ARM64 Jetson;
+a separate x86_64 LAN machine generated requests with 12 native tester threads.
+All **54 trials / 2,889,681 measured HTTP requests completed with zero errors**.
+At 128 simultaneous connections, aggregated over three repeats:
+
+| Workload | Rust requests/s | Python requests/s | Rust / Python |
+| --- | ---: | ---: | ---: |
+| GET one reading | 19,718.0 | 1,507.4 | 13.1× |
+| Filtered, sorted list | 8,093.4 | 1,176.9 | 6.9× |
+| Create → read → delete | 19,754.0 | 1,545.0 | 12.8× |
+
+Each API had a **four-CPU allowance**. Rust used four Tokio threads; Python used
+one Uvicorn worker to preserve one coherent in-memory store. These are equal CPU
+ceilings, not equal use of four cores. CRUD counts HTTP requests: completed
+three-request transactions were **6,584.7/s vs 515.0/s** at this concurrency.
+Rust led at all three tested connection counts. The [full results and methodology](docs/lan-benchmark.md)
+include every 8/32/128-connection result, latency, and the captured terminal log.
+These measurements compare the shipped configurations, not every Rust/Python design.
+
 The preferred throughput tester runs as a **native Rust release binary on a
 separate LAN machine**, with persistent HTTP connections and multiple CPU
 threads. It prints a comparison table and saves an HTML report; JSON is optional.
 
 ```sh
-# Jetson: existing backend images, direct LAN listeners, four-CPU allowance each
-./run.sh bench-host up --bind 192.168.1.50
+# Jetson 10.0.0.14: expose the existing Kubernetes APIs to tester 10.0.0.13
+./run.sh minikube-lan up --bind 10.0.0.14 --client 10.0.0.13
 # Separate LAN computer after cloning this repository
-./run.sh bench-lan --host 192.168.1.50 --threads 12
+./run.sh bench-lan --host 10.0.0.14 --threads 12
 ```
 
-Replace the example IP with the Jetson's LAN address. The [LAN benchmark guide](docs/lan-benchmark.md)
+These are the addresses used for the measured run; change them for another LAN. Keep the
+backends in the existing Minikube profile. The [LAN benchmark guide](docs/lan-benchmark.md)
 covers setup, host CPU/throttling monitoring, methodology, limitations and tests.
 The existing in-cluster Python rig remains available for contract checks and
 historical comparison; its single-process load loop can limit throughput.
+
+## Populate the viewer from the LAN tester
+
+From the project root on the Jetson (**10.0.0.14**), start the existing profile,
+restore LAN access, rebuild/deploy the full stack and keep the cockpit forwarded:
+
+```sh
+minikube -p sat-tel start && ./run.sh minikube-lan up --bind 10.0.0.14 --client 10.0.0.13 && ./run.sh cockpit all
+```
+
+Leave that terminal running and open **[localhost:8080](http://localhost:8080)**
+on the Jetson. From the updated clone on the tester (**10.0.0.13**):
+
+```sh
+./run.sh telemetry-load --host 10.0.0.14 --count 10000 --threads 12 --connections 128
+```
+
+This inserts **10,000 readings into each backend**, testing them sequentially,
+with 12 client threads and 128 persistent connections. It leaves the readings in
+place and prints a readable write/read performance report. Refresh the telemetry
+log, select Rust or Python, then test paging, sorting and filtering. A fresh
+archive store shows **10,005 total readings** including its five seed entries.
+Rebuild/restart before loading: an API restart clears its in-memory readings.
+See the [viewer load guide](docs/cockpit-update.md) for smaller runs and scoped cleanup.
 
 ## Python, Minikube and recording
 
@@ -103,16 +171,48 @@ upload to a separate Rust container, and saved-session selection/playback. Both
 backends share one contract suite and a containerized throughput rig.
 
 ```sh
-./run.sh minikube-up          # start profile, build images, deploy
-./run.sh minikube-open        # keep localhost:8080 port-forward running
+./run.sh cockpit             # rebuild shared UI/Rust, deploy, wait, then port-forward
+# Include Python, recorder and gateway changes:
+./run.sh cockpit all
 # Another terminal:
 ./run.sh minikube-bench       # contract checks, then throughput Job
 ./run.sh minikube-bench-logs
 ```
 
+Use `./run.sh cockpit` for the normal edit/build/open cycle on the existing
+Minikube stack. It checks the local port and deployments, builds and loads the
+Rust image (which serves both frontend views), restarts Rust, waits for Rust and
+the gateway, and keeps **[http://localhost:8080](http://localhost:8080)** forwarded.
+Leave that terminal running. Ctrl+C closes the forward; Minikube keeps running.
+Stop an older `minikube-open`/`cockpit` forward before replacing it, or choose
+another port with `COCKPIT_PORT=8082 ./run.sh cockpit`.
+
+`cockpit all` builds all five images and restarts the four services; it does not
+start a benchmark Job. Both commands retain the current CPU limits, environment,
+LAN services and volumes. Restarted APIs lose runtime-only telemetry; saved
+recordings persist. Stop an active recording before `cockpit all`. Any failed
+step stops the sequence. For first-time cluster/deployment setup, run
+`./run.sh minikube-up` once; `cockpit` expects that stack to exist and be running.
+
 The [bonus guide](docs/bonus.md) covers setup, backend parity, benchmark settings,
 recording storage/protocol, local development and all new commands. It is also a
 page in the cockpit README view. Stop a recording before switching backend.
+
+**Just viewing an already deployed build?** Run `./run.sh minikube-open` on the Jetson,
+leave it running, and open **[http://localhost:8080](http://localhost:8080)** in
+desktop Chrome. The benchmark ports 18080/18081 expose individual APIs; use the
+gateway on 8080 for the complete cockpit and recording service.
+
+In **WATCHME**, name the session, then click **RECORD** in the header. Choose a
+screen/window or **This Tab / Sat-Tel**, and allow the microphone. Speak and move
+the view for 20–30 seconds; the **received** counter should increase before
+stopping. Click **STOP**, wait for **SAVED** / **ready**, then play the selected session
+and check sound and seeking. Refresh the page to check that it remains listed.
+The [bonus guide](docs/bonus.md) also covers viewing from the other LAN computer,
+the complete manual acceptance pass, and rebuilding the bundled README.
+Both backend views use the same frontend build through the gateway; only the
+telemetry API changes. Use `cockpit` for frontend/Rust edits and `cockpit all`
+when updating Python, the gateway or recording service too.
 
 ```sh
 ./run.sh python-setup         # Python 3.12+ virtual environment
@@ -139,8 +239,9 @@ on port 18080. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/chromium` to use an
 existing browser. For the optional WebGPU test:
 `TEST_WEBGPU=1 npm --prefix frontend run test:e2e -- webgpu.spec.ts`.
 
-The [validation record](VALIDATION.md) states what was tested and where. Docker
-execution, ARM64 and physical GPU/touch behavior still need target-machine checks.
+The [validation record](VALIDATION.md) distinguishes local automated checks from
+the completed ARM64 Kubernetes/LAN run. A clean-clone Compose run, physical
+screen/microphone permissions, and client GPU/touch behavior remain manual checks.
 
 ## Requirements and submission
 
@@ -148,4 +249,6 @@ The required API and frontend features are implemented, along with the listed
 pagination, tests, Docker, sorting, errors and loading bonuses. See the
 [requirements checklist and next steps](docs/requirements.md) for the audit.
 
-**Submission remaining:** verify the container on the target host, complete the client-browser review, and tag the submission. A hosted HTTPS demo is optional.
+**Submission remaining:** finish the real recording/playback and browser acceptance
+pass, rehearse a clean-clone launch, and tag an accessible revision for submission.
+A hosted HTTPS demo and its URL are optional.

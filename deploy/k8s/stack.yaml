@@ -1,0 +1,364 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sat-tel
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sat-tel-recordings
+  namespace: sat-tel
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sat-tel-results
+  namespace: sat-tel
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sat-tel-rust
+  namespace: sat-tel
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sat-tel-rust
+  template:
+    metadata:
+      labels:
+        app: sat-tel-rust
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 20
+      containers:
+      - name: rust
+        image: sat-tel-rust:demo
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: SATELLITE_FEED
+          value: demo
+        - name: TOKIO_WORKER_THREADS
+          value: '1'
+        resources:
+          requests:
+            cpu: 500m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 15
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sat-tel-rust
+  namespace: sat-tel
+spec:
+  selector:
+    app: sat-tel-rust
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sat-tel-python
+  namespace: sat-tel
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sat-tel-python
+  template:
+    metadata:
+      labels:
+        app: sat-tel-python
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 20
+      containers:
+      - name: python
+        image: sat-tel-python:demo
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8081
+          name: http
+        env:
+        - name: SATELLITE_FEED
+          value: demo
+        resources:
+          requests:
+            cpu: 500m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 15
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sat-tel-python
+  namespace: sat-tel
+spec:
+  selector:
+    app: sat-tel-python
+  ports:
+  - name: http
+    port: 8081
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sat-tel-recorder
+  namespace: sat-tel
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sat-tel-recorder
+  template:
+    metadata:
+      labels:
+        app: sat-tel-recorder
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 20
+      containers:
+      - name: recorder
+        image: sat-tel-recorder:demo
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8090
+          name: http
+        env:
+        - name: RECORDING_ORIGIN
+          value: http://localhost:8080
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 15
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: recordings
+          mountPath: /data
+          readOnly: false
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: recordings
+        persistentVolumeClaim:
+          claimName: sat-tel-recordings
+      - name: tmp
+        emptyDir:
+          sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sat-tel-recorder
+  namespace: sat-tel
+spec:
+  selector:
+    app: sat-tel-recorder
+  ports:
+  - name: http
+    port: 8090
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sat-tel-gateway
+  namespace: sat-tel
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sat-tel-gateway
+  template:
+    metadata:
+      labels:
+        app: sat-tel-gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 20
+      containers:
+      - name: gateway
+        image: sat-tel-gateway:demo
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8080
+          name: http
+        env: []
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: '1'
+            memory: 512Mi
+        readinessProbe:
+          httpGet:
+            path: /_gateway_health
+            port: http
+          periodSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /_gateway_health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 15
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: results
+          mountPath: /results
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: results
+        persistentVolumeClaim:
+          claimName: sat-tel-results
+      - name: tmp
+        emptyDir:
+          sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sat-tel-gateway
+  namespace: sat-tel
+spec:
+  selector:
+    app: sat-tel-gateway
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http

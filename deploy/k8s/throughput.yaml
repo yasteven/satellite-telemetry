@@ -1,0 +1,56 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sat-tel-throughput
+  namespace: sat-tel
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app: sat-tel-test-rig
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: test-rig
+        image: sat-tel-rig:demo
+        imagePullPolicy: Never
+        env:
+        - name: BENCH_TARGETS
+          value: rust=http://sat-tel-rust:8080,python=http://sat-tel-python:8081
+        - name: BENCH_CONTEXT
+          value: "Minikube; each API 1 CPU / 512 MiB; rig 2 CPU / 512 MiB"
+        resources:
+          requests:
+            cpu: 500m
+            memory: 256Mi
+          limits:
+            cpu: '2'
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: results
+          mountPath: /results
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: results
+        persistentVolumeClaim:
+          claimName: sat-tel-results
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi

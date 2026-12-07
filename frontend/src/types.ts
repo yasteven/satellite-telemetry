@@ -68,3 +68,14 @@ export interface Query {
   offset: number;
 }
 export const PAGE_SIZE = 6;
+
+export interface ManualOrbit {
+  name: string;
+  epoch: string;
+  inclination: number;
+  ascendingNode: number;
+  eccentricity: number;
+  argumentOfPerigee: number;
+  meanAnomaly: number;
+  meanMotion: number;
+}

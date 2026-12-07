@@ -41,7 +41,10 @@ it('selects a row, changes numeric sort, and uses total count for paging', async
     />,
   );
   await user.click(screen.getByRole('button', { name: 'Select satellite 25544' }));
-  expect(select).toHaveBeenCalledWith('25544');
+  expect(select).toHaveBeenCalledWith(
+    '25544',
+    expect.objectContaining({ id: 'one', altitude: 420 }),
+  );
   await user.click(screen.getByRole('button', { name: 'Altitude' }));
   expect(setQuery).toHaveBeenLastCalledWith({ ...query, sortBy: 'altitude' });
   await user.click(screen.getByRole('button', { name: 'Next page' }));

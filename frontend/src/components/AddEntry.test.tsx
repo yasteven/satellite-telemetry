@@ -19,6 +19,9 @@ it('blocks invalid measurements, retains the form after an API error, and retrie
       onSaved={saved}
     />,
   );
+  expect(screen.getByLabelText('Altitude (km)')).toHaveValue(null);
+  expect(screen.getByLabelText('Velocity (km/s)')).toHaveValue(null);
+  expect(screen.getByLabelText('Altitude (km)')).not.toHaveAttribute('placeholder');
   await user.click(screen.getByRole('button', { name: 'Save entry' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Altitude must be greater than zero');
   expect(create).not.toHaveBeenCalled();

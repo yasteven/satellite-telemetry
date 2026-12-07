@@ -36,15 +36,20 @@ export function useTelemetry(query: Query, revision: number) {
     total: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [fetchMs, setFetchMs] = useState<number | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    const started = performance.now();
     setError('');
     api
       .telemetry(query, controller.signal)
       .then((result) => {
-        if (!controller.signal.aborted) setData(result);
+        if (!controller.signal.aborted) {
+          setData(result);
+          setFetchMs(performance.now() - started);
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError((e as Error).message);
@@ -54,5 +59,5 @@ export function useTelemetry(query: Query, revision: number) {
       });
     return () => controller.abort();
   }, [query.satelliteId, query.status, query.sortBy, query.order, query.offset, revision]);
-  return { ...data, loading, error };
+  return { ...data, loading, error, fetchMs };
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ViewportController, ViewOptions } from '../viewport/ViewportController';
 import type { OrbitTrack, SceneFrame } from '../types';
 
@@ -16,6 +16,10 @@ export function Viewport({ active, frame, visible, options, track, onPick, contr
   const host = useRef<HTMLDivElement>(null);
   const [backend, setBackend] = useState('loading');
   const [error, setError] = useState('');
+  const pick = useRef(onPick);
+  useLayoutEffect(() => {
+    pick.current = onPick;
+  }, [onPick]);
   useEffect(() => {
     let active = true;
     let viewport: ViewportController | null = null;
@@ -23,9 +27,15 @@ export function Viewport({ active, frame, visible, options, track, onPick, contr
     import('../viewport/ViewportController')
       .then(async ({ ViewportController }) => {
         if (!active) return;
-        viewport = new ViewportController(host.current!, onPick, (message) => {
-          if (active) setError(message);
-        });
+        // Selection handlers can change on every scene/recording update. Keep
+        // the renderer and cameras for this mount, and call the latest handler.
+        viewport = new ViewportController(
+          host.current!,
+          (id) => pick.current(id),
+          (message) => {
+            if (active) setError(message);
+          },
+        );
         controller.current = viewport;
         const value = await viewport.init();
         if (active) setBackend(value);
@@ -41,7 +51,7 @@ export function Viewport({ active, frame, visible, options, track, onPick, contr
       controller.current = null;
       viewport?.dispose();
     };
-  }, [controller, onPick]);
+  }, [controller]);
   useEffect(() => {
     controller.current?.setActive(active);
   }, [controller, active, backend]);

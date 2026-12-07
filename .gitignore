@@ -1,7 +1,10 @@
 /target/
 /tool/target/
+/bench/target/
 /info/
 .env
+.env.*
+!.env.example
 /frontend/node_modules/
 /frontend/dist/
 /frontend/test-results/
@@ -14,4 +17,6 @@ __pycache__/
 /recordings/
 /results/
 
-/bench/target/
+# Downloaded update installers are disposable; application code lives in src/,
+# frontend/, tool/, bench/, python_backend/ and test_rig/.
+/sat_tel_*_20??????*.py

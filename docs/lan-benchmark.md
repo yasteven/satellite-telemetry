@@ -10,50 +10,158 @@ its own small crate; it does not build the cockpit or install Python packages.
 On Ubuntu install `build-essential` if the linker is missing. The normal
 `run.sh` developer tool dispatches the new commands.
 
-## Jetson: expose the two backends directly
+## Measured Jetson run — 2026-12-06
 
-Apply the source update and commit/push it so the tester can clone the same
-revision. Existing host Docker images from `minikube-build` can be reused: no
-backend implementation changed for the native tester. To build from source
-without starting Minikube, run `./run.sh bench-host build`.
+The supplied terminal capture records a complete **54/54-trial run with 2,889,681
+measured HTTP requests and zero errors**. The separate Jetson setup output
+confirms that both targets remained in the existing Kubernetes deployments.
 
-For a quiet baseline, stop Minikube before starting the separate benchmark
-containers; its stored volumes are retained:
+| Setting | Recorded configuration |
+| --- | --- |
+| API host | Jetson Orin Nano, ARM64 Linux, Docker-backed Minikube profile `sat-tel` |
+| LAN addresses | Jetson `10.0.0.14`; tester `10.0.0.13` |
+| Request path | Native tester → Jetson kernel forwarding → NodePort → existing API pod |
+| API ports | Rust `18080` → NodePort `30782`; Python `18081` → NodePort `30767` in this run |
+| API CPU ceilings | Four CPUs each; Minikube node outer CPU ceiling reported unlimited |
+| API workers | Rust: four Tokio threads; Python: one Uvicorn worker and one shared process-local store |
+| Load source | Separate Linux x86_64 machine; native release-mode Rust tester, 12 worker threads |
+| Dataset | Five existing demo readings per API, plus 200 generated readings per API |
+| Trials | 8/32/128 persistent connections × 3 workloads × 3 repeats × 2 backends |
+| Timing | Two-second warmup; ten-second measured interval plus final in-flight drain per trial |
+| Ordering | One target measured at a time; target order alternates between repeats |
+
+The command on the tester was `./run.sh bench-lan --host 10.0.0.14 --threads 12`.
+The tables below reproduce its final aggregate summary; ratios are calculated
+from the printed request rates.
+
+| Workload | Connections | Rust requests/s | Python requests/s | Rust / Python |
+| --- | ---: | ---: | ---: | ---: |
+| GET one | 8 | 4,436.9 | 1,669.8 | 2.66× |
+| GET one | 32 | 9,419.5 | 1,751.1 | 5.38× |
+| GET one | 128 | 19,718.0 | 1,507.4 | 13.08× |
+| Filtered list | 8 | 2,398.2 | 1,306.3 | 1.84× |
+| Filtered list | 32 | 5,169.0 | 1,342.2 | 3.85× |
+| Filtered list | 128 | 8,093.4 | 1,176.9 | 6.88× |
+| Create/read/delete | 8 | 4,318.5 | 1,684.9 | 2.56× |
+| Create/read/delete | 32 | 9,158.2 | 1,752.3 | 5.23× |
+| Create/read/delete | 128 | 19,754.0 | 1,545.0 | 12.79× |
+
+All nine workload/concurrency pairs favored the Rust implementation. At 128
+connections the CRUD results are **6,584.7 completed transactions/s for Rust**
+and **515.0/s for Python**; each transaction is POST + GET + DELETE. The table
+above counts those as three HTTP requests, not one transaction.
+
+| Workload | Connections | Rust p95 ms | Python p95 ms | Rust p99 ms | Python p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GET one | 8 | 2.877 | 6.215 | 4.563 | 7.747 |
+| GET one | 32 | 5.071 | 19.471 | 7.027 | 68.095 |
+| GET one | 128 | 9.335 | 134.783 | 11.583 | 140.031 |
+| Filtered list | 8 | 4.987 | 7.759 | 6.875 | 9.567 |
+| Filtered list | 32 | 9.319 | 25.199 | 11.863 | 74.303 |
+| Filtered list | 128 | 22.959 | 158.207 | 27.087 | 165.119 |
+| Create/read/delete | 8 | 2.923 | 6.119 | 4.307 | 7.579 |
+| Create/read/delete | 32 | 5.219 | 19.887 | 6.847 | 68.927 |
+| Create/read/delete | 128 | 9.543 | 134.655 | 12.055 | 146.431 |
+
+Request rates are total successes divided by total measured elapsed time across
+three repeats. **p95/p99 are medians of the three trial percentiles**, not pooled
+percentiles. Latency includes the full LAN request/response path. This is a
+closed-loop load sweep; it does not measure fixed-arrival-rate tail latency.
+
+The busiest reported tester trial used **0.99 CPU cores**, with its busiest
+runtime thread at **10%**. These measurements show no tester CPU saturation in
+this run. The capture does not include server CPU/quota, temperatures, clocks,
+NIC link speed or network utilization, so it does not establish which resource
+limits either backend or their maximum sustainable capacity.
+
+Both APIs have a four-CPU allowance, but Python's single worker does not provide
+four-way application parallelism. Simply adding Uvicorn workers would create
+independent telemetry stores. A multiprocess Python design with shared storage
+would be a different architecture to implement, validate and measure. This run
+supports the choice of Rust for **these shipped configurations**; it is not a
+universal language speed ratio or evidence about AI-generated code correctness.
+
+Evidence: [captured terminal output](https://github.com/yasteven/satellite-telemetry/blob/main/docs/benchmarks/jetson-lan-20261206.txt).
+The original HTML report and trial CSV remain on the tester at
+`/home/seeab/ext/rktlab/satellite-telemetry/results/lan-1796546646/`. Open
+`report.html` there for the generated report. The supplied evidence contains
+rounded console results, not the CSV's individual elapsed times and counts;
+no missing raw samples have been reconstructed. A source commit ID and server
+resource samples were not recorded with this capture. For a later reproducible
+rerun, retain `git rev-parse HEAD` and the `minikube-lan stats` CSV alongside the
+HTML and trial CSV.
+
+## Jetson: keep both backends in Kubernetes
+
+Keep the existing `sat-tel` Minikube profile and backend deployments running.
+The Rust tester is the only component moved to the separate LAN machine.
+The data path is the tester's native TCP sockets, the Jetson's two LAN port
+mappings, Kubernetes NodePort Services, and the existing API pods.
 
 ```sh
 cd /mnt/storage/ext/rktlab/satellite-telemetry
-./run.sh minikube-stop
-# Replace this example address with the Jetson's LAN IPv4 address:
-./run.sh bench-host up --bind 192.168.1.50
+# Only if the existing profile is stopped:
+minikube -p sat-tel start
+# Measured setup: Jetson = 10.0.0.14, tester = 10.0.0.13
+./run.sh minikube-lan up --bind 10.0.0.14 --client 10.0.0.13
 ```
 
-This starts `sat-tel-lan-rust` on port **18080** and `sat-tel-lan-python` on
-**18081**, bound to the specific address supplied. It requires a local, rootful Linux Docker Engine with
-host networking. No NAT or application proxy is inserted. Each has a default
-**four-CPU allowance / 512 MiB memory limit**; `--cpus 1` is available for a
-controlled baseline. CPU limits are shared ceilings, not dedicated core
-assignments. Images run their existing non-root user, with read-only root
-filesystems and no extra capabilities.
+This exposes **18080 for Rust** and **18081 for Python** on the Jetson LAN IP,
+restricted by these forwarding rules to the supplied tester IP. It creates two
+NodePort Services selecting the existing pods. It never starts a tester Job or
+creates replacement backend containers. The normal cockpit, recording service,
+ClusterIP Services and volumes stay in the same cluster.
 
-These containers have independent, disposable in-memory telemetry stores.
-The orbital feed and HTTP access logging are disabled. Rust runs four Tokio
-workers; **Python retains one Uvicorn worker** because its store is process-local.
-Starting four independent Python workers would split the data and break CRUD.
-This measures the current implementations with equal CPU allowances; it does
-not claim four-core parallel processing by Python.
+The helper defaults to a **four-CPU allowance for each existing API** and four
+Tokio workers for Rust. `--cpus 1` is available for a controlled baseline. A
+changed pod configuration restarts that API and resets its runtime telemetry;
+reapplying the same settings does not request a rollout restart. Memory limits,
+orbital feed settings and Python's coherent single-process store are preserved.
+A CPU allowance is a shared ceiling, not four dedicated physical cores.
+The helper displays the Minikube node's outer CPU ceiling and refuses an outer
+limit below the requested API allowance. Other pods still share that node.
 
-Use a trusted LAN: the demo API has no authentication. Allow inbound TCP
-18080/18081 from the tester if the Jetson's firewall requires it. Prefer wired
-Ethernet and avoid unrelated builds, orbit simulations and heavy network use
-during the run. A limited LAN link can become the next throughput ceiling.
+Minikube's Docker bridge IP is normally reachable only from the Jetson itself.
+The helper adds narrowly scoped Linux DNAT/SNAT and forwarding rules so the
+other LAN computer can use the **Jetson's LAN IP**. There is no userspace TCP/HTTP
+proxy or Kubernetes API-server port-forward in the request path. Kernel NAT and
+Kubernetes networking are included in the measured end-to-end throughput.
+
+Run as your **normal Minikube user**. The helper requests `sudo` only for
+`iptables`; it does not run Minikube under root. It requires Linux, the local
+Docker driver, IPv4 forwarding, and Docker's iptables firewall backend
+(`iptables-nft` compatibility mode is supported; Docker's native nftables
+backend is not). Existing Docker firewall chains/policies are not flushed or
+replaced. The added rules are tagged and tracked under `info/` for exact cleanup.
+
+Re-running the same `up` command restores missing rules without duplicates.
+After changing either machine's IP or the Minikube node IP, run
+`./run.sh minikube-lan down` before setting up the new addresses. Rules are
+runtime-only; re-run `up` after a Jetson reboot. There is no route to add on the
+tester. `up` verifies each NodePort from the Jetson; the tester's preflight then
+verifies the complete LAN path. Existing host firewall extensions may need
+additional configuration if they run before these Docker forwarding rules.
+
+If you already followed the superseded standalone-container instructions,
+remove only those extra containers, then resume the existing profile:
+
+```sh
+./run.sh bench-host down
+minikube -p sat-tel start
+./run.sh minikube-lan up --bind 10.0.0.14 --client 10.0.0.13
+```
+
+`bench-host` now supports only that cleanup operation. The native tester itself
+and its command line are unchanged. Prefer wired Ethernet and avoid concurrent
+builds, recordings or a second throughput run while measuring.
 
 ## LAN computer: clone and run
 
 ```sh
 git clone git@github.com:yasteven/satellite-telemetry.git
 cd satellite-telemetry
-# Use the Jetson address printed by bench-host up:
-./run.sh bench-lan --host 192.168.1.50 --threads 12
+# Use the Jetson address printed by minikube-lan up:
+./run.sh bench-lan --host 10.0.0.14 --threads 12
 ```
 
 For an existing clone, `git pull --ff-only` first. GitHub HTTPS can also be used
@@ -70,14 +178,14 @@ It prints progress after each trial and a final comparison table.
 A short connectivity and correctness smoke run:
 
 ```sh
-./run.sh bench-lan --host 192.168.1.50 --threads 12 \
+./run.sh bench-lan --host 10.0.0.14 --threads 12 \
   --connections 8 --seconds 1 --warmup 0.2 --repeats 1
 ```
 
 For a longer sweep:
 
 ```sh
-./run.sh bench-lan --host 192.168.1.50 --threads 12 \
+./run.sh bench-lan --host 10.0.0.14 --threads 12 \
   --connections 8,32,128,256 --seconds 20 --warmup 3 --repeats 3
 ```
 
@@ -86,8 +194,8 @@ NodePorts if routing is already configured:
 
 ```sh
 ./run.sh bench-lan \
-  --target rust=http://192.168.1.50:18080 \
-  --target python=http://192.168.1.50:18081 --threads 12
+  --target rust=http://10.0.0.14:18080 \
+  --target python=http://10.0.0.14:18081 --threads 12
 ```
 
 Targets must be plain HTTP origins. TLS, redirects, HTTP proxies and path-prefix
@@ -134,7 +242,8 @@ including orphaned POSTs whose responses were lost. Ctrl-C stops issuing work,
 drains outstanding transactions, cleans up, and saves an INCOMPLETE report.
 A process kill or unreachable backend can prevent cleanup; the report records
 cleanup failures and the prefix. Existing data is preserved. For comparable
-list workloads, begin with the two empty benchmark containers. A paired run
+list workloads, begin with matching row counts on both APIs. The helper keeps
+the existing Kubernetes data; it does not reset or delete it. A paired run
 refuses unknown or unequal starting row counts.
 
 ## Read the results
@@ -164,33 +273,41 @@ LAN limits; headers and TCP/Ethernet overhead are additional.
 On the **Jetson**, run this while the LAN computer benchmarks:
 
 ```sh
-./run.sh bench-host stats
+./run.sh minikube-lan stats
 ```
 
-It prints each backend's CPU cores consumed, CPU-quota throttling and memory,
-and saves timestamped CSV under `results/lan-host-<timestamp>.csv`. It reads
-Docker's local stats API out of band every two seconds and does not insert an
-HTTP hop into the benchmark. The Unix socket must be accessible to the same
-user who runs Docker. Keep both machines' clocks synchronized if correlating
-this CSV with individual trial start times. CPU throttling is reported as the
-percentage of scheduling periods in which a quota was hit, not percent of all
-elapsed time. It is distinct from thermal throttling; Jetson `tegrastats` can
-be used separately to observe temperature, clocks and power behavior.
+It prints CPU cores consumed and CPU-quota throttling for the **actual API
+containers in Kubernetes**, and saves timestamped CSV under
+`results/kube-lan-host-<timestamp>.csv`. It samples container cgroup counters
+through short `kubectl exec` reads every five seconds, outside the measured
+request path. This monitoring adds some control-plane work; increase
+`--interval` or omit it for a run with less monitoring overhead. A container
+restart resets the monitor's baseline. Keep the machines' clocks synchronized
+to correlate CSV timestamps with the tester's trial starts. CPU throttling is
+reported as scheduling periods in which the quota was hit, not thermal
+throttling or percent of elapsed time. Jetson `tegrastats` can separately show
+power, temperature and clock behavior.
 
-## Stop and test
+## Remove LAN access and test the source
 
 ```sh
-# Jetson: remove only the two dedicated benchmark containers and their runtime data.
-./run.sh bench-host down
-# Resume the existing Minikube profile when wanted:
-minikube -p sat-tel start
+# Jetson: remove only the LAN mappings and their two NodePort Services.
+./run.sh minikube-lan down
+# The backend deployments and Minikube continue running.
 
-# Source validation (Rust plus Python 3.10+ standard library):
+# Source checks (Rust and Python 3.10+ standard library):
 ./run.sh bench-check
 ```
 
 Native tests use real loopback HTTP sockets, including all three workloads,
 timeouts, oversized responses, reconnects and preserving pre-existing data.
-The host helper tests CPU/throttling deltas, Docker stats HTTP exchange and
-refusal to remove unrelated containers. Host networking, ARM64 containers and
-the real two-machine network must be validated on the user's equipment.
+The Kubernetes helper tests selectors, CPU patches, scoped rule generation,
+idempotence, rollback, cgroup parsing and preserving backend deployments on
+cleanup. Local checks validate the native code and helper orchestration. The
+2026-12-06 user-supplied setup output and complete LAN benchmark validate the
+actual two-machine NodePort/forwarding path; results and limits are recorded
+above and in the [validation record](../VALIDATION.md).
+
+References: [Kubernetes NodePort Services](https://kubernetes.io/docs/concepts/services-networking/service/#type-nodeport),
+[Minikube access](https://minikube.sigs.k8s.io/docs/handbook/accessing/), and
+[Docker's iptables forwarding rules](https://docs.docker.com/engine/network/firewall-iptables/).

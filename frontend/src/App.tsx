@@ -1,12 +1,15 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import { useScene, useTelemetry } from './hooks';
-import type { OrbitTrack, Query, SceneFrame, ViewMode } from './types';
+import type { OrbitTrack, Query, SceneFrame, Telemetry, ViewMode } from './types';
 import { Viewport } from './components/Viewport';
 import type { ViewportController } from './viewport/ViewportController';
 import { AddEntry } from './components/AddEntry';
 import { TelemetryTable } from './components/TelemetryTable';
 import { Icon } from './components/Icon';
+import { Recordings, useRecordings } from './components/Recordings';
+
+import { ManualReading, OrbitEditor } from './components/ManualEditor';
 
 const ReadmeView = lazy(() => import('./components/ReadmeView'));
 
@@ -29,6 +32,15 @@ const coordinate = (value: number, positive: string, negative: string) =>
 
 export default function App() {
   const [showReadme, setShowReadme] = useState(false);
+  const [pane, setPane] = useState<'cockpit' | 'playback'>('cockpit');
+  const [infoSide, setInfoSide] = useState<'left' | 'right'>('left');
+  const fullStack = import.meta.env.VITE_FULL_STACK === '1';
+  const recording = useRecordings(fullStack, !showReadme && pane === 'playback');
+  function openPane(next: 'cockpit' | 'playback') {
+    setShowReadme(false);
+    setPane(next);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
   const cockpitScroll = useRef(0);
   function toggleReadme() {
     if (!showReadme) cockpitScroll.current = window.scrollY;
@@ -41,6 +53,17 @@ export default function App() {
   const [frozen, setFrozen] = useState<SceneFrame | null>(null);
   const frame = frozen || incoming;
   const [selected, setSelected] = useState('25544');
+  const [selectedEntry, setSelectedEntry] = useState<Telemetry | null>(null);
+  const [orbitRevision, setOrbitRevision] = useState(0);
+  function selectSatellite(id: string, entry?: Telemetry) {
+    setSelected(id);
+    setSelectedEntry(entry || null);
+  }
+  function readingSaved(entry: Telemetry) {
+    setSelectedEntry((current) => (current?.id === entry.id ? entry : current));
+    setRevision((r) => r + 1);
+  }
+
   const [mode, setMode] = useState<ViewMode>('3d');
   const [search, setSearch] = useState('');
   const [grid, setGrid] = useState(true),
@@ -77,6 +100,7 @@ export default function App() {
   const trackTime = useRef('');
   trackTime.current = frame?.timestamp || '';
   const hasOrbit = !!selectedOrbit;
+  const manualOrbit = selectedOrbit?.source === 'manual_sgp4';
   useEffect(() => {
     const abort = new AbortController();
     setTrackError('');
@@ -85,7 +109,7 @@ export default function App() {
       return;
     }
     api
-      .track(selected, trackTime.current, abort.signal)
+      .track(selected, trackTime.current, abort.signal, manualOrbit)
       .then((next) => {
         if (!abort.signal.aborted) setTrack(next);
       })
@@ -96,7 +120,7 @@ export default function App() {
         }
       });
     return () => abort.abort();
-  }, [selected, hasOrbit, trackBucket, tracks]);
+  }, [selected, hasOrbit, trackBucket, tracks, orbitRevision, manualOrbit]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 4500);
@@ -116,6 +140,7 @@ export default function App() {
     setActionError('');
     try {
       await api.delete(id);
+      setSelectedEntry((current) => (current?.id === id ? null : current));
       setRevision((r) => r + 1);
       setNotice('Telemetry entry deleted.');
     } catch (error) {
@@ -132,7 +157,7 @@ export default function App() {
     setSampling(true);
     setActionError('');
     try {
-      await api.sample(selected);
+      await api.sample(selected, manualOrbit);
       setRevision((r) => r + 1);
       setQuery(initialQuery);
       setNotice('Predicted sample added. Health remains unknown.');
@@ -154,30 +179,98 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <button
-          className="brand"
-          type="button"
-          onClick={toggleReadme}
-          aria-label={`Sat-Tel — ${showReadme ? 'Return to cockpit' : 'Open README'}`}
-          aria-pressed={showReadme}
-          aria-controls="readme-view"
-          title={showReadme ? 'Return to cockpit' : 'Read project documentation'}
-        >
-          <span className="brand-mark">
-            <span />
-          </span>
-          <strong>Sat-Tel</strong>
-          <span className="brand-divider" />
-          <span className="brand-caption">
-            SATELLITE
-            <br />
-            TELEMETRY
-          </span>
-          <span className="brand-action">
-            {showReadme ? 'COCKPIT' : 'README'} <Icon name="chevron" />
-          </span>
-        </button>
+        <div className="header-main">
+          <button
+            className="brand"
+            type="button"
+            onClick={toggleReadme}
+            aria-label={`Sat-Tel — ${showReadme ? 'Return to cockpit' : 'Open README'}`}
+            aria-pressed={showReadme}
+            aria-controls="readme-view"
+            title={showReadme ? 'Return to cockpit' : 'Read project documentation'}
+          >
+            <span className="brand-mark">
+              <span />
+            </span>
+            <strong>Sat-Tel</strong>
+            <span className="brand-divider" />
+            <span className="brand-caption">
+              SATELLITE
+              <br />
+              TELEMETRY
+            </span>
+          </button>
+          <nav className="header-actions" aria-label="Cockpit controls">
+            <button
+              className="header-action"
+              onClick={toggleReadme}
+              aria-pressed={showReadme}
+              aria-controls="readme-view"
+            >
+              README <Icon name="chevron" />
+            </button>
+            <button
+              className="header-action"
+              aria-pressed={!showReadme && pane === 'cockpit'}
+              aria-controls="cockpit-view"
+              id="cockpit-tab"
+              onClick={() => openPane('cockpit')}
+            >
+              COCKPIT
+            </button>
+            {fullStack && (
+              <>
+                <button
+                  className="header-action"
+                  aria-pressed={!showReadme && pane === 'playback'}
+                  aria-controls="playback-view"
+                  id="playback-tab"
+                  onClick={() => openPane('playback')}
+                >
+                  WATCHME ▶
+                </button>
+                <button
+                  className={`header-action record-action ${recording.active ? 'is-recording' : ''}`}
+                  aria-label={recording.active ? 'Stop & save' : 'Record screen + mic'}
+                  disabled={['stopping', 'processing'].includes(recording.capture.phase)}
+                  onClick={() => (recording.active ? recording.stop() : recording.start())}
+                >
+                  {['selecting', 'connecting'].includes(recording.capture.phase)
+                    ? 'CANCEL'
+                    : recording.active
+                      ? 'STOP'
+                      : 'RECORD'}
+                  <span aria-hidden="true">{recording.active ? '🔴' : '📷'}</span>
+                </button>
+              </>
+            )}
+            <button
+              className="header-action"
+              aria-label={`Move information panes to the ${infoSide === 'left' ? 'right' : 'left'}`}
+              aria-pressed={infoSide === 'right'}
+              onClick={() => setInfoSide(infoSide === 'left' ? 'right' : 'left')}
+            >
+              FLIP 🪞 {infoSide === 'left' ? '>' : '<'}
+            </button>
+          </nav>
+        </div>
         <div className="header-right">
+          {import.meta.env.VITE_FULL_STACK === '1' && (
+            <nav className="backend-switch" aria-label="Telemetry backend">
+              <a
+                aria-current={!location.pathname.startsWith('/python') ? 'page' : undefined}
+                href="/"
+              >
+                Rust
+              </a>
+              <a
+                aria-current={location.pathname.startsWith('/python') ? 'page' : undefined}
+                href="/python/"
+              >
+                Python
+              </a>
+            </nav>
+          )}
           <span className={`connection ${sceneError ? 'disconnected' : ''}`}>
             <span className="status-dot" />
             {status}
@@ -186,7 +279,22 @@ export default function App() {
         </div>
       </header>
       <main>
-        <div id="cockpit-view" hidden={showReadme}>
+        {fullStack && recording.active && (
+          <div className="recording-banner" role="status">
+            <span className="status-dot" /> {recording.capture.phase.toUpperCase()} ·{' '}
+            {(recording.capture.bytes / 1024).toFixed(0)} KB received
+          </div>
+        )}
+        {fullStack && recording.capture.message && (
+          <div
+            className={recording.capture.phase === 'error' ? 'error-box' : 'capture-message'}
+            role={recording.capture.phase === 'error' ? 'alert' : 'status'}
+          >
+            {recording.capture.message}
+          </div>
+        )}
+
+        <div id="cockpit-view" aria-label="Cockpit" hidden={showReadme || pane !== 'cockpit'}>
           <div className="page-heading">
             <div className="eyebrow">GROUND OPERATIONS / OVERVIEW</div>
             <h1 className="overview-metrics">
@@ -247,90 +355,190 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <div className="mission-grid">
-              <aside className="catalog-panel">
-                <div className="panel-label">
-                  SATELLITE CATALOG <span>{frame?.satellites.length ?? 0}</span>
-                </div>
-                <label className="search-field catalog-search">
-                  <Icon name="search" />
-                  <input
-                    aria-label="Search satellite catalog"
-                    placeholder="Name or NORAD ID"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                  />
-                </label>
-                <div className="catalog-list">
-                  {catalog.map((s) => (
-                    <button
-                      key={s.satelliteId}
-                      className={`catalog-item ${selected === s.satelliteId ? 'is-selected' : ''}`}
-                      aria-pressed={selected === s.satelliteId}
-                      onClick={() => setSelected(s.satelliteId)}
-                    >
-                      <span className="catalog-symbol">
-                        <Icon name="satellite" />
-                      </span>
-                      <span>
-                        <strong>{s.name}</strong>
-                        <small>NORAD {s.satelliteId}</small>
-                      </span>
-                      <span className="catalog-dot" />
-                    </button>
-                  ))}
-                  {!catalog.length && (
-                    <p className="catalog-empty">
-                      {frame?.feed.mode === 'off'
-                        ? 'Orbital feed is disabled. You can still manage telemetry below.'
-                        : search
-                          ? 'No satellites match your search.'
-                          : 'Waiting for orbital data…'}
+            <div className={`mission-grid info-${infoSide}`}>
+              <div className="information-panels">
+                <aside className="catalog-panel">
+                  <div className="panel-label">
+                    SATELLITE CATALOG <span>{frame?.satellites.length ?? 0}</span>
+                  </div>
+                  <label className="search-field catalog-search">
+                    <Icon name="search" />
+                    <input
+                      aria-label="Search satellite catalog"
+                      placeholder="Name or NORAD ID"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                    />
+                  </label>
+                  <div className="catalog-list">
+                    {catalog.map((s) => (
+                      <button
+                        key={s.satelliteId}
+                        className={`catalog-item ${selected === s.satelliteId ? 'is-selected' : ''}`}
+                        aria-pressed={selected === s.satelliteId}
+                        onClick={() => selectSatellite(s.satelliteId)}
+                      >
+                        <span className="catalog-symbol">
+                          <Icon name="satellite" />
+                        </span>
+                        <span>
+                          <strong>{s.name}</strong>
+                          <small>
+                            {s.source === 'manual_sgp4' ? 'ID' : 'NORAD'} {s.satelliteId}
+                          </small>
+                        </span>
+                        <span className="catalog-dot" />
+                      </button>
+                    ))}
+                    {!catalog.length && (
+                      <p className="catalog-empty">
+                        {frame?.feed.mode === 'off'
+                          ? 'Orbital feed is disabled. You can still manage telemetry below.'
+                          : search
+                            ? 'No satellites match your search.'
+                            : 'Waiting for orbital data…'}
+                      </p>
+                    )}
+                  </div>
+                  <div className="display-options">
+                    <div className="panel-label">DISPLAY</div>
+                    {[
+                      ['Coordinate grid', grid, setGrid],
+                      ['Predicted path', tracks, setTracks],
+                      ['Follow selected', follow, setFollow],
+                    ].map(([label, value, setter]) => (
+                      <label className="toggle-row" key={String(label)}>
+                        <span>{String(label)}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(value)}
+                          onChange={(event) =>
+                            (setter as (value: boolean) => void)(event.target.checked)
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <div className="catalog-footer">
+                    <Icon name="signal" />
+                    <span>
+                      {archive
+                        ? 'CelesTrak archive'
+                        : frame?.feed.mode === 'off'
+                          ? 'Manual telemetry'
+                          : 'SGP4 orbital predictions'}
+                      <small>
+                        {archive ? '04 DEC 2026 · REPLAY' : 'Health status is not inferred'}
+                      </small>
+                    </span>
+                  </div>
+                </aside>
+                <aside className="detail-panel">
+                  <div className="panel-label">
+                    SELECTED SATELLITE
+                    <Icon name="target" />
+                  </div>
+                  <div className="detail-symbol">
+                    <Icon name="satellite" />
+                  </div>
+                  <h3>{selectedOrbit?.name || selected || 'Select a satellite'}</h3>
+                  <p className="satellite-description">
+                    {satelliteNames[selected] ||
+                      (manualOrbit
+                        ? 'Manual SGP4 orbit'
+                        : selectedOrbit
+                          ? 'Catalog satellite'
+                          : 'Manual telemetry')}
+                  </p>
+                  <span className="norad-tag">
+                    {selectedOrbit && !manualOrbit ? 'NORAD' : 'ID'} {selected || '—'}
+                  </span>
+                  {selectedEntry?.source === 'manual' && (
+                    <ManualReading
+                      key={selectedEntry.id}
+                      entry={selectedEntry}
+                      onSaved={readingSaved}
+                    />
+                  )}
+                  {selectedOrbit && (
+                    <div className="detail-readings" aria-label="Predicted measurements">
+                      <div>
+                        <span>ALTITUDE</span>
+                        <strong>
+                          {selectedOrbit?.altitude.toFixed(2) ?? '—'}
+                          <small>km</small>
+                        </strong>
+                      </div>
+                      <div>
+                        <span>VELOCITY</span>
+                        <strong>
+                          {selectedOrbit?.velocity.toFixed(3) ?? '—'}
+                          <small>km/s</small>
+                        </strong>
+                      </div>
+                    </div>
+                  )}
+                  {selectedOrbit && <p className="prediction-note">Current SGP4 prediction</p>}
+                  <dl className="detail-coordinates">
+                    <div>
+                      <dt>Latitude</dt>
+                      <dd>{selectedOrbit ? coordinate(selectedOrbit.latitude, 'N', 'S') : '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>Longitude</dt>
+                      <dd>{selectedOrbit ? coordinate(selectedOrbit.longitude, 'E', 'W') : '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>Orbital period</dt>
+                      <dd>
+                        {track?.satelliteId === selected
+                          ? `${track.periodMinutes.toFixed(1)} min`
+                          : '—'}
+                      </dd>
+                    </div>
+                  </dl>
+                  {(manualOrbit || (selectedEntry?.source === 'manual' && !selectedOrbit)) && (
+                    <OrbitEditor
+                      key={selected}
+                      id={selected}
+                      exists={manualOrbit}
+                      timestamp={frame?.timestamp || new Date().toISOString()}
+                      onSaved={() => {
+                        setFrozen(null);
+                        setOrbitRevision((r) => r + 1);
+                      }}
+                    />
+                  )}
+                  {selectedOrbit?.stale && (
+                    <p className="stale-note">Orbital elements are older than 3 days.</p>
+                  )}
+                  {trackError && (
+                    <p className="stale-note" role="alert">
+                      Path unavailable. {trackError}
                     </p>
                   )}
-                </div>
-                <div className="display-options">
-                  <div className="panel-label">DISPLAY</div>
-                  {[
-                    ['Coordinate grid', grid, setGrid],
-                    ['Predicted path', tracks, setTracks],
-                    ['Follow selected', follow, setFollow],
-                  ].map(([label, value, setter]) => (
-                    <label className="toggle-row" key={String(label)}>
-                      <span>{String(label)}</span>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(value)}
-                        onChange={(event) =>
-                          (setter as (value: boolean) => void)(event.target.checked)
-                        }
-                      />
-                    </label>
-                  ))}
-                </div>
-                <div className="catalog-footer">
-                  <Icon name="signal" />
-                  <span>
-                    {archive
-                      ? 'CelesTrak archive'
-                      : frame?.feed.mode === 'off'
-                        ? 'Manual telemetry'
-                        : 'SGP4 orbital predictions'}
-                    <small>
-                      {archive ? '04 DEC 2026 · REPLAY' : 'Health status is not inferred'}
-                    </small>
-                  </span>
-                </div>
-              </aside>
+                  <button
+                    className="button sample-button"
+                    disabled={!selectedOrbit || sampling || !!frozen || !!sceneError}
+                    onClick={sample}
+                  >
+                    {sampling ? <span className="spinner" /> : <Icon name="plus" />}Record predicted
+                    sample
+                  </button>
+                  <p className="prediction-note">
+                    Positions are calculated from orbital elements. Satellite health is unknown.
+                  </p>
+                </aside>
+              </div>
               <div className="viewport-panel">
                 <Viewport
-                  active={!showReadme}
+                  active={!showReadme && pane === 'cockpit'}
                   frame={frame}
                   visible={visible}
                   options={options}
                   track={track}
                   controller={controller}
-                  onPick={setSelected}
+                  onPick={selectSatellite}
                 />
                 <div className="viewport-topline">
                   <span>
@@ -405,76 +613,6 @@ export default function App() {
                     : 'Drag to pan · Scroll to zoom · Click to select'}
                 </span>
               </div>
-              <aside className="detail-panel">
-                <div className="panel-label">
-                  SELECTED SATELLITE
-                  <Icon name="target" />
-                </div>
-                <div className="detail-symbol">
-                  <Icon name="satellite" />
-                </div>
-                <h3>{selectedOrbit?.name || selected || 'Select a satellite'}</h3>
-                <p className="satellite-description">
-                  {satelliteNames[selected] ||
-                    (selectedOrbit ? 'Catalog satellite' : 'No orbital data available')}
-                </p>
-                <span className="norad-tag">
-                  {selectedOrbit ? 'NORAD' : 'ID'} {selected || '—'}
-                </span>
-                <div className="detail-readings">
-                  <div>
-                    <span>ALTITUDE</span>
-                    <strong>
-                      {selectedOrbit?.altitude.toFixed(2) ?? '—'}
-                      <small>km</small>
-                    </strong>
-                  </div>
-                  <div>
-                    <span>VELOCITY</span>
-                    <strong>
-                      {selectedOrbit?.velocity.toFixed(3) ?? '—'}
-                      <small>km/s</small>
-                    </strong>
-                  </div>
-                </div>
-                <dl className="detail-coordinates">
-                  <div>
-                    <dt>Latitude</dt>
-                    <dd>{selectedOrbit ? coordinate(selectedOrbit.latitude, 'N', 'S') : '—'}</dd>
-                  </div>
-                  <div>
-                    <dt>Longitude</dt>
-                    <dd>{selectedOrbit ? coordinate(selectedOrbit.longitude, 'E', 'W') : '—'}</dd>
-                  </div>
-                  <div>
-                    <dt>Orbital period</dt>
-                    <dd>
-                      {track?.satelliteId === selected
-                        ? `${track.periodMinutes.toFixed(1)} min`
-                        : '—'}
-                    </dd>
-                  </div>
-                </dl>
-                {selectedOrbit?.stale && (
-                  <p className="stale-note">Orbital elements are older than 3 days.</p>
-                )}
-                {trackError && (
-                  <p className="stale-note" role="alert">
-                    Path unavailable. {trackError}
-                  </p>
-                )}
-                <button
-                  className="button sample-button"
-                  disabled={!selectedOrbit || sampling || !!frozen || !!sceneError}
-                  onClick={sample}
-                >
-                  {sampling ? <span className="spinner" /> : <Icon name="plus" />}Record predicted
-                  sample
-                </button>
-                <p className="prediction-note">
-                  Positions are calculated from orbital elements. Satellite health is unknown.
-                </p>
-              </aside>
             </div>
           </section>
           <TelemetryTable
@@ -482,13 +620,22 @@ export default function App() {
             query={query}
             setQuery={setQuery}
             selected={selected}
-            onSelect={setSelected}
+            onSelect={selectSatellite}
             onDelete={remove}
             deleting={deleting}
             onAdd={() => setAdding(true)}
             onRetry={() => setRevision((r) => r + 1)}
           />
         </div>
+        {fullStack && (
+          <section
+            id="playback-view"
+            aria-label="Playback"
+            hidden={showReadme || pane !== 'playback'}
+          >
+            {!showReadme && pane === 'playback' && <Recordings session={recording} />}
+          </section>
+        )}
         <div id="readme-view" hidden={!showReadme}>
           {showReadme && (
             <Suspense
@@ -522,7 +669,8 @@ export default function App() {
           satelliteId={selected}
           timestamp={frame?.timestamp}
           onClose={() => setAdding(false)}
-          onSaved={() => {
+          onSaved={(entry) => {
+            selectSatellite(entry.satelliteId, entry);
             setAdding(false);
             setQuery(initialQuery);
             setRevision((r) => r + 1);

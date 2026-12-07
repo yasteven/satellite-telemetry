@@ -1,4 +1,4 @@
-import type { NewTelemetry, OrbitTrack, Query, SceneFrame, Telemetry } from './types';
+import type { ManualOrbit, NewTelemetry, OrbitTrack, Query, SceneFrame, Telemetry } from './types';
 import { PAGE_SIZE } from './types';
 
 async function response(path: string, init: RequestInit = {}): Promise<Response> {
@@ -7,7 +7,10 @@ async function response(path: string, init: RequestInit = {}): Promise<Response>
     : AbortSignal.timeout(10_000);
   let result: Response;
   try {
-    result = await fetch(path, { ...init, signal });
+    result = await fetch(
+      `${window.location.pathname.startsWith('/python/') ? '/python' : ''}${path}`,
+      { ...init, signal },
+    );
   } catch (error) {
     if (init.signal?.aborted) throw error;
     throw new Error('Cannot reach the telemetry service. Check the connection and try again.');
@@ -20,6 +23,20 @@ async function response(path: string, init: RequestInit = {}): Promise<Response>
 }
 
 export const api = {
+  update: (id: string, entry: NewTelemetry): Promise<Telemetry> =>
+    response(`/telemetry/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+    }).then((r) => r.json()),
+  manualOrbit: (id: string, signal?: AbortSignal): Promise<ManualOrbit> =>
+    response(`/manual-orbits/${encodeURIComponent(id)}`, { signal }).then((r) => r.json()),
+  saveOrbit: (id: string, orbit: ManualOrbit): Promise<ManualOrbit> =>
+    response(`/manual-orbits/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(orbit),
+    }).then((r) => r.json()),
   scene: (signal?: AbortSignal): Promise<SceneFrame> =>
     response('/scene', { signal }).then((r) => r.json()),
   async telemetry(
@@ -44,14 +61,22 @@ export const api = {
       body: JSON.stringify(entry),
     }).then((r) => r.json()),
   delete: (id: string) => response(`/telemetry/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  sample: (id: string): Promise<Telemetry> =>
-    response(`/satellites/${encodeURIComponent(id)}/sample`, { method: 'POST' }).then((r) =>
-      r.json(),
-    ),
-  track: (id: string, timestamp: string, signal?: AbortSignal): Promise<OrbitTrack> =>
-    response(`/satellites/${encodeURIComponent(id)}/track?${new URLSearchParams({ timestamp })}`, {
-      signal,
+  sample: (id: string, manual = false): Promise<Telemetry> =>
+    response(`/${manual ? 'manual-orbits' : 'satellites'}/${encodeURIComponent(id)}/sample`, {
+      method: 'POST',
     }).then((r) => r.json()),
+  track: (
+    id: string,
+    timestamp: string,
+    signal?: AbortSignal,
+    manual = false,
+  ): Promise<OrbitTrack> =>
+    response(
+      `/${manual ? 'manual-orbits' : 'satellites'}/${encodeURIComponent(id)}/track?${new URLSearchParams({ timestamp })}`,
+      {
+        signal,
+      },
+    ).then((r) => r.json()),
 };
 
 export function validateEntry(entry: NewTelemetry): string | null {

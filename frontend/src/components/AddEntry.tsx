@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, validateEntry } from '../api';
+import type { Telemetry } from '../types';
 import { Icon } from './Icon';
 
 export function AddEntry({
@@ -11,7 +12,7 @@ export function AddEntry({
   satelliteId: string;
   timestamp?: string;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (entry: Telemetry) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState('');
@@ -39,8 +40,7 @@ export function AddEntry({
     setSaving(true);
     setError('');
     try {
-      await api.create(entry);
-      onSaved();
+      onSaved(await api.create(entry));
     } catch (e) {
       setError((e as Error).message);
       setSaving(false);
@@ -90,12 +90,12 @@ export function AddEntry({
             />
           </label>
           <label>
-            Altitude <span className="muted">km</span>
-            <input name="altitude" type="number" step="any" min="0" placeholder="420.0" required />
+            Altitude (km)
+            <input name="altitude" type="number" step="any" min="0" required />
           </label>
           <label>
-            Velocity <span className="muted">km/s</span>
-            <input name="velocity" type="number" step="any" min="0" placeholder="7.66" required />
+            Velocity (km/s)
+            <input name="velocity" type="number" step="any" min="0" required />
           </label>
           <label className="span-two">
             Health status

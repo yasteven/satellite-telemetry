@@ -25,7 +25,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:8080".parse().unwrap(),
-            max_entries: 10_000,
+            max_entries: 100_000,
             orbit_source: OrbitSource::Off,
             frontend_origin: None,
             frontend_dir: "frontend/dist".into(),

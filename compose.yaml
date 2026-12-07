@@ -1,10 +1,56 @@
 services:
-  telemetry:
-    build: .
+  sat-tel-rust:
+    image: sat-tel-rust:demo
+    build:
+      context: .
+      target: telemetry
+      args: { VITE_FULL_STACK: "1" }
     init: true
-    ports:
-      - "127.0.0.1:8080:8080"
     environment:
       SATELLITE_FEED: ${SATELLITE_FEED:-demo}
-    stop_grace_period: 10s
-
+      TOKIO_WORKER_THREADS: "1"
+    cpus: 1
+    mem_limit: 512m
+    stop_grace_period: 15s
+  sat-tel-python:
+    image: sat-tel-python:demo
+    build: { context: ., dockerfile: python_backend/Dockerfile }
+    init: true
+    environment: { SATELLITE_FEED: "${SATELLITE_FEED:-demo}" }
+    cpus: 1
+    mem_limit: 512m
+    stop_grace_period: 15s
+  sat-tel-recorder:
+    image: sat-tel-recorder:demo
+    build: { context: ., target: recorder }
+    init: true
+    environment: { RECORDING_ORIGIN: "${RECORDING_ORIGIN:-http://localhost:8080}" }
+    volumes: ["recordings:/data"]
+    cpus: 1
+    mem_limit: 512m
+    stop_grace_period: 15s
+  sat-tel-gateway:
+    image: sat-tel-gateway:demo
+    build: { context: ., dockerfile: deploy/gateway.Dockerfile }
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      sat-tel-rust: { condition: service_healthy }
+      sat-tel-python: { condition: service_healthy }
+      sat-tel-recorder: { condition: service_healthy }
+    volumes: ["results:/results:ro"]
+  test-rig:
+    image: sat-tel-rig:demo
+    build: { context: ., dockerfile: test_rig/Dockerfile }
+    profiles: [bench]
+    environment:
+      BENCH_TARGETS: "rust=http://sat-tel-rust:8080,python=http://sat-tel-python:8081"
+      BENCH_CONTEXT: "Compose; each API 1 CPU / 512 MiB; rig 2 CPU / 512 MiB"
+    depends_on:
+      sat-tel-rust: { condition: service_healthy }
+      sat-tel-python: { condition: service_healthy }
+    volumes: ["results:/results"]
+    cpus: 2
+    mem_limit: 512m
+volumes:
+  recordings:
+  results:

@@ -1,7 +1,9 @@
 pub mod api;
 pub mod config;
 pub mod error;
+pub mod manual_orbit;
 pub mod model;
 pub mod orbits;
+pub mod recordings;
 pub mod runtime;
 pub mod store;

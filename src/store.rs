@@ -19,11 +19,13 @@ pub(crate) enum Command {
     ),
     Delete(Uuid, oneshot::Sender<Result<()>>),
     Count(oneshot::Sender<usize>),
+    Update(Uuid, Reading, oneshot::Sender<Result<Telemetry>>),
 }
 
 #[derive(Clone)]
 pub struct StoreHandle {
     tx: mpsc::Sender<Command>,
+    pub max_entries: usize,
 }
 
 // Waiting belongs to the HTTP boundary. Actor handlers below are synchronous;
@@ -59,6 +61,11 @@ impl StoreHandle {
     pub async fn delete(&self, id: Uuid) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.send(Command::Delete(id, tx))?;
+        reply(rx).await?
+    }
+    pub async fn update(&self, id: Uuid, reading: Reading) -> Result<Telemetry> {
+        let (tx, rx) = oneshot::channel();
+        self.send(Command::Update(id, reading, tx))?;
         reply(rx).await?
     }
     pub async fn count(&self) -> Result<usize> {
@@ -100,7 +107,7 @@ impl TelemetryActor {
         let (tx, rx) = mpsc::channel(MAILBOX_CAPACITY);
         let (stop_tx, stop) = oneshot::channel();
         (
-            StoreHandle { tx },
+            StoreHandle { tx, max_entries },
             stop_tx,
             Self {
                 entries: BTreeMap::new(),
@@ -135,6 +142,29 @@ impl TelemetryActor {
                         .cloned()
                         .ok_or_else(|| ApiError::missing("Telemetry entry not found")),
                 );
+            }
+            Command::Update(id, reading, tx) => {
+                if tx.is_closed() {
+                    return;
+                }
+                let result = match self.entries.get_mut(&id) {
+                    None => Err(ApiError::missing("Telemetry entry not found")),
+                    Some(entry)
+                        if entry.source != "manual"
+                            || entry.reading.satellite_id != reading.satellite_id =>
+                    {
+                        Err(ApiError::new(
+                            axum::http::StatusCode::CONFLICT,
+                            "immutable_reading",
+                            "Only manual readings can be edited; satellite ID cannot change",
+                        ))
+                    }
+                    Some(entry) => {
+                        entry.reading = reading;
+                        Ok(entry.clone())
+                    }
+                };
+                let _ = tx.send(result);
             }
             Command::Count(tx) => {
                 let _ = tx.send(self.entries.len());

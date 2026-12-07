@@ -1,6 +1,7 @@
 use std::{
     fs,
     io::{self, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::{SystemTime, UNIX_EPOCH},
@@ -126,6 +127,140 @@ fn minikube_build(root: &Path, selected: &[String]) -> Result<()> {
         require_minikube_images(root, &[&image])?;
     }
     Ok(())
+}
+
+fn minikube_wait(root: &Path, app: &str) -> Result<()> {
+    if let Err(error) = mk(
+        root,
+        &[
+            "kubectl",
+            "--",
+            "-n",
+            "sat-tel",
+            "rollout",
+            "status",
+            &format!("deployment/sat-tel-{app}"),
+            "--timeout=300s",
+        ],
+    ) {
+        // Diagnostics must not turn the original rollout failure into success.
+        let _ = mk(
+            root,
+            &[
+                "kubectl", "--", "-n", "sat-tel", "get", "pods", "-o", "wide",
+            ],
+        );
+        let _ = mk(
+            root,
+            &[
+                "kubectl",
+                "--",
+                "-n",
+                "sat-tel",
+                "get",
+                "events",
+                "--sort-by=.lastTimestamp",
+            ],
+        );
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn cockpit_port() -> Result<u16> {
+    let value = std::env::var("COCKPIT_PORT").unwrap_or_else(|_| "8080".into());
+    value
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or_else(|| "COCKPIT_PORT must be a number from 1 to 65535".into())
+}
+
+fn minikube_open(root: &Path, port: u16) -> Result<()> {
+    println!("Opening http://localhost:{port} — wait for 'Forwarding from' below.");
+    println!(
+        "Leave this terminal running. Ctrl+C closes the port-forward; Kubernetes stays running."
+    );
+    mk(
+        root,
+        &[
+            "kubectl",
+            "--",
+            "-n",
+            "sat-tel",
+            "port-forward",
+            "service/sat-tel-gateway",
+            &format!("{port}:8080"),
+            "--address=127.0.0.1",
+        ],
+    )
+}
+
+fn cockpit(root: &Path, args: &[String]) -> Result<()> {
+    let all = match args {
+        [] => false,
+        [arg] if arg == "all" => true,
+        _ => return Err("Usage: ./run.sh cockpit [all]".into()),
+    };
+    let port = cockpit_port()?;
+    // Catch a forgotten foreground forward before spending time rebuilding.
+    // Do not kill a process that happens to own this port.
+    drop(TcpListener::bind(("127.0.0.1", port)).map_err(|error| {
+        format!("Cannot open local port {port}: {error}. Stop the previous minikube-open/cockpit terminal with Ctrl+C, or choose another port with COCKPIT_PORT=8082 ./run.sh cockpit{}.", if all { " all" } else { "" })
+    })?);
+
+    let apps: &[&str] = if all {
+        &["rust", "python", "recorder", "gateway"]
+    } else {
+        &["rust"]
+    };
+    let mut deployments: Vec<_> = apps
+        .iter()
+        .map(|app| format!("deployment/sat-tel-{app}"))
+        .collect();
+    if !all {
+        deployments.push("deployment/sat-tel-gateway".into());
+    }
+
+    println!("[1/4] Checking the existing Minikube cockpit.");
+    let mut check = mk_command(root);
+    check
+        .args(["kubectl", "--", "-n", "sat-tel", "get"])
+        .args(&deployments)
+        .args(["service/sat-tel-gateway", "-o", "name"]);
+    run(&mut check).map_err(|error| format!("{error}. The selected Minikube profile must be running with Sat-Tel deployed; use ./run.sh minikube-up for first-time setup."))?;
+
+    println!(
+        "[2/4] Building and loading {}.",
+        if all {
+            "all five images"
+        } else {
+            "Rust and the shared cockpit frontend"
+        }
+    );
+    let selected = if all { Vec::new() } else { vec!["rust".into()] };
+    minikube_build(root, &selected)?;
+
+    println!(
+        "[3/4] Restarting {} and waiting for readiness. Restarted APIs clear runtime telemetry.",
+        apps.join(", ")
+    );
+    // Do not call minikube-deploy here: reapplying the base manifests would
+    // overwrite the user's current CPU allowances, environment and LAN setup.
+    let mut restart = mk_command(root);
+    restart
+        .args(["kubectl", "--", "-n", "sat-tel", "rollout", "restart"])
+        .args(apps.iter().map(|app| format!("deployment/sat-tel-{app}")));
+    run(&mut restart)?;
+    for app in apps {
+        minikube_wait(root, app)?;
+    }
+    if !all {
+        minikube_wait(root, "gateway")?;
+    }
+
+    println!("[4/4] Starting the cockpit port-forward.");
+    minikube_open(root, port)
 }
 
 fn npm(root: &Path, args: &[&str]) -> Result<()> {
@@ -259,16 +394,19 @@ fn help() {
         ./run.sh record                   separate Rust recorder on :8090 (needs ffmpeg)\n\
         ./run.sh contract                 start isolated services, shared API + recording tests\n\
         ./run.sh bench [options]          legacy Python local comparison\n\
+        ./run.sh telemetry-load [options] populate stores from LAN; keep rows for viewer testing\n\
         ./run.sh bench-lan [options]      native Rust LAN tester (--help for targets/options)\n\
-        ./run.sh bench-host up --bind IP  direct LAN backends, 4 CPU each (Linux Docker)\n\
-        ./run.sh bench-host stats         server CPU/throttling table + CSV\n\
-        ./run.sh bench-host down          remove dedicated LAN benchmark containers\n\
+        ./run.sh minikube-lan up --bind IP --client IP  expose existing API pods to tester\n\
+        ./run.sh minikube-lan stats       Kubernetes API CPU/throttling table + CSV\n\
+        ./run.sh minikube-lan down        remove LAN access; keep backend deployments\n\
         ./run.sh bench-check              native tester unit/integration checks\n\
         ./run.sh stack                    full Compose cockpit and recording services\n\
+        ./run.sh cockpit [all]            rebuild, roll out, wait, then forward localhost:8080\n\
+                                         default: Rust + shared UI; all: rebuild all services\n\
         ./run.sh minikube-up              start cluster, build images, deploy services\n\
         ./run.sh minikube-build [names]   Docker build + load (default all; e.g. rust recorder)\n\
         ./run.sh minikube-deploy          apply/restart services (clears runtime telemetry)\n\
-        ./run.sh minikube-open            forward cockpit to localhost:8080\n\
+        ./run.sh minikube-open            forward existing cockpit (no rebuild)\n\
         ./run.sh minikube-bench [1|4]     set optional API CPU budget, then benchmark\n\
         ./run.sh minikube-bench-logs       follow readable throughput results\n\
         ./run.sh minikube-bench-report     print comparison table and save HTML locally\n\
@@ -302,14 +440,14 @@ fn help() {
         ./run.sh docker-run               run image on localhost:8080\n\
         ./run.sh export-source            write timestamped dump under info/\n\
         Aliases: b=build, r=run, c=check, t=test, e=export-source\n\
-        Environment: API_URL, CONTAINER_ENGINE=docker|podman, SATELLITE_FEED"
+        Environment: API_URL, CONTAINER_ENGINE=docker|podman, SATELLITE_FEED, COCKPIT_PORT=8080"
     );
 }
 
 fn menu(root: &Path) -> Result<()> {
     loop {
         println!(
-            "\n[d] Archive demo  [b] Build  [r] Run API  [l] Live satellites\n[w] Web dev  [c] Check  [t] Test  [e] Export source  [h] Help  [q] Quit"
+            "\n[o] Rebuild + open Kubernetes cockpit\n[d] Archive demo  [b] Build  [r] Run API  [l] Live satellites\n[w] Web dev  [c] Check  [t] Test  [e] Export source  [h] Help  [q] Quit"
         );
         print!("> ");
         io::stdout().flush()?;
@@ -324,6 +462,7 @@ fn menu(root: &Path) -> Result<()> {
             "w" => "web-dev",
             "s" => "seed",
             "h" => "help",
+            "o" => "cockpit",
             other => other,
         };
         if command.is_empty() {
@@ -343,7 +482,10 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
         "minikube-build",
         "minikube-bench",
         "bench-lan",
+        "telemetry-load",
         "bench-host",
+        "minikube-lan",
+        "cockpit",
     ]
     .contains(&command)
         && args.len() > 1
@@ -352,6 +494,7 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
     }
     match command {
         "menu" => menu(root),
+        "cockpit" => cockpit(root, &args[1..]),
         "help" | "--help" | "-h" => {
             help();
             Ok(())
@@ -399,6 +542,19 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
             cargo(root, &["build", "--locked", "--bins"])?;
             python(root, &["test_rig/local.py"])
         }
+        "telemetry-load" => run(Command::new("cargo")
+            .current_dir(root)
+            .args([
+                "run",
+                "--locked",
+                "--release",
+                "--manifest-path",
+                "bench/Cargo.toml",
+                "--bin",
+                "telemetry-load",
+                "--",
+            ])
+            .args(&args[1..])),
         "bench-lan" => {
             let mut command = Command::new("cargo");
             command
@@ -414,6 +570,10 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
                 .args(&args[1..]);
             run(&mut command)
         }
+        "minikube-lan" => run(Command::new("python3")
+            .current_dir(root)
+            .arg("bench/kube_lan.py")
+            .args(&args[1..])),
         "bench-host" => run(Command::new("python3")
             .current_dir(root)
             .arg("bench/host.py")
@@ -497,56 +657,11 @@ fn dispatch(root: &Path, args: &[String]) -> Result<()> {
                 ],
             )?;
             for app in ["rust", "python", "recorder", "gateway"] {
-                if let Err(error) = mk(
-                    root,
-                    &[
-                        "kubectl",
-                        "--",
-                        "-n",
-                        "sat-tel",
-                        "rollout",
-                        "status",
-                        &format!("deployment/sat-tel-{app}"),
-                        "--timeout=300s",
-                    ],
-                ) {
-                    // Preserve the failed rollout's status; diagnostics are best effort.
-                    let _ = mk(
-                        root,
-                        &[
-                            "kubectl", "--", "-n", "sat-tel", "get", "pods", "-o", "wide",
-                        ],
-                    );
-                    let _ = mk(
-                        root,
-                        &[
-                            "kubectl",
-                            "--",
-                            "-n",
-                            "sat-tel",
-                            "get",
-                            "events",
-                            "--sort-by=.lastTimestamp",
-                        ],
-                    );
-                    return Err(error);
-                }
+                minikube_wait(root, app)?;
             }
             Ok(())
         }
-        "minikube-open" => mk(
-            root,
-            &[
-                "kubectl",
-                "--",
-                "-n",
-                "sat-tel",
-                "port-forward",
-                "service/sat-tel-gateway",
-                "8080:8080",
-                "--address=127.0.0.1",
-            ],
-        ),
+        "minikube-open" => minikube_open(root, cockpit_port()?),
         "minikube-bench" => {
             if args.len() > 2
                 || args

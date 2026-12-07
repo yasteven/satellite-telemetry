@@ -37,7 +37,7 @@ impl NewTelemetry {
     }
 }
 
-fn checked_text(value: &str, field: &str, max: usize) -> Result<String> {
+pub(crate) fn checked_text(value: &str, field: &str, max: usize) -> Result<String> {
     let value = value.trim();
     if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
         return Err(ApiError::invalid(format!(
