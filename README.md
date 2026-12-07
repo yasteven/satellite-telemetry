@@ -15,7 +15,7 @@ Basically: Test was strict on backend with the REST API and lax with the technol
 @7:00, I show the result of throughput testing of Rust vs Python on the backend as docker containers in Minikube. Rust ~2-10x better performance.
 
 
-Throughout the video, I show the frontend being used; the specified telemetry record adding happens at 
+Throughout the video, I show the frontend being used; the specified telemetry record adding happens at 14:37 
 
 @8:35, I explain why I wanted video record/playback/download functionality. This youtube video is such a recording; My webcam video is displayed on one side of the selected satellite, playback of screen + audio capture videos can be projected onto the earth from a selected satellite. 
 
